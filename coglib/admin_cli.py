@@ -45,7 +45,7 @@ def _parser() -> argparse.ArgumentParser:
         ("search", "Search entries."),
         ("log", "Show the library's change history."),
         ("snapshot", "Export a consistent SQLite snapshot."),
-        ("rename", "更改认知主体的可读名称，保留同一主体标识与会话归属。"),
+        ("rename", "Rename a library while keeping its ID and binding."),
         ("admin-write", "Create, update, or delete an entry."),
         ("force-unbind", "Revoke the library's current binding."),
         ("restore", "Restore library contents from a snapshot."),

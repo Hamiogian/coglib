@@ -76,9 +76,9 @@ class ContractTests(IsolatedTestCase):
         }
         self.assertEqual(contract.build_guide_payload(), expected_guide)
         for guidance in (
-            "你自己跨会话延续的认知主体", "可能有误的认知判断", "校准置信度",
-            "形成可复用的理解", "设计、研究或工程决策", "规律或反例", "实质性调整既有信念的置信度",
-            "及时用 write_entry", "过程日志和临时任务清单留在认知库之外",
+            "个人活体知识 Wiki", "才是跨会话连续的“你”", "重新校准置信度并修订它",
+            "何时停下来更新认知", "不必攒到任务收尾", "规律或反例", "把握程度发生了实质变化",
+            "用 write_entry 写入或修订", "一次性的操作流水、阶段进度和临时待办留在库外",
         ):
             self.assertIn(guidance, expected)
 

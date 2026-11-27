@@ -1,14 +1,14 @@
 # coglib — 认知图书馆 MCP（Cognitive Library）
 
-`coglib`（v1.1.0）是为子代理设计的跨会话**认知信念库** MCP 服务，基于纯 Python 3.12 标准库实现（零第三方运行时依赖）。认知库承载你自己跨会话延续的认知主体。库中的信条是你自己作出的、可能有误的判断，也是继续推理的起点。遇到新证据时，检查依据、校准置信度并修订认识。
+`coglib`（v1.1.0）是为子代理设计的跨会话**认知信念库** MCP 服务，基于纯 Python 3.12 标准库实现（零第三方运行时依赖）。每个认知库承载一个跨会话连续的 Agent 认知主体（类似由主体亲手编撰、随思考持续演化的活体个人知识 Wiki），提供三层自然认知提取、自由流变的知识族组织、显式 `@IP` 认知更新反向传播与两级跨会话待复核（灰色警戒 / 黑色断链），并配套本地常驻守护进程与 WSL 后台管理 CLI。
 
 完整设计规格与工具契约见 [docs/design.md](docs/design.md) 与 [docs/contract.json](docs/contract.json)。
 
 ## 核心特性
 
 - **主体连续性与人工审批换绑**：同一认知库任一时刻仅绑定一个活跃会话；旧会话离线后归属仍持久保留，不同会话请求接续已有认知库立即返回 `pending_approval`，需由用户在 WSL 终端执行 `coglib-admin requests` 审批 `yes`/`no`，批准后原子切绑并即时吊销旧会话（`SESSION_REBOUND`）。
-- **主体身份与名称**。在 `view_index` 顶层查看唯一且持久不变的 `library_id` 与可读的 `library_name`。用 `rename_library` 更新当前绑定主体的名称。新建与改名均允许同名，回执列出其他同名活跃库的 ID，方便准确辨认。恢复快照保留当前主体名称。
-- **认知更新时机**。形成可复用的理解、确定重要的设计、研究或工程决策、发现不明显的规律或反例，或实质性调整既有信念的置信度时，及时提炼并用 `write_entry` 保存这些认识，供后续推理使用。过程日志和临时任务清单适合留在认知库之外。
+- **主体身份与重命名**：`library_id` 为唯一且持久不变的身份标识，`library_name` 为认知主体的可读名称并在 `view_index` 顶层呈现；AI 经 `rename_library` 仅可更名自己当前绑定的主体，人类管理员经 `coglib-admin rename <library_id> <new_name>` 可按 ID 立即改名。新建与改名均允许重名并在回执中给出同名库 ID 提示；快照恢复保留当前主体名称。
+- **主体元认知与实时更新指引**：协议初始化说明与工具描述采用正面定义，引导 Agent 将库内信条视为自己可检验、可修订的信念起点，并在形成关键判断、规律反例或置信度变化时当即提纯入库，而将操作流水与临时待办留在库外。
 - **WSL 友好的常驻后台与防误改**：
   - 通用标准 stdio MCP 前端（`coglib-mcp`）按需自动唤起脱离会话的本地 Unix Domain Socket 守护进程（`flock` 单例锁 + `(st_dev, st_ino)` 防大小写别名脑裂 + 双向 `SO_PEERCRED` UID 校验 + `daemon.sock` / `admin.sock` 通道隔离 + SQLite `synchronous=FULL` 落盘与 WAL/DELETE 自动适配）。
   - 数据保存在工作区隐藏目录 `.coglib/`（`registry.db`、`libraries/<library_id>.db`、`snapshots/`、`runtime.json`），socket 与锁文件放在 Linux 原生运行时目录（`$XDG_RUNTIME_DIR/coglib/` 或 `/tmp/coglib-<uid>/`）。
