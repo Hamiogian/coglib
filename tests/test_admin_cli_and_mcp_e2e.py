@@ -13,7 +13,7 @@ import subprocess
 from threading import Event, Thread, local
 from unittest.mock import patch
 
-from coglib import daemon, store
+from coglib import contract, daemon, render, store
 from coglib.engine import LibraryEngine
 from coglib.registry import Registry
 from tests import (
@@ -30,7 +30,10 @@ class MCPEndToEndTests(DaemonTestCase):
         self.assertEqual(set(text), {"type", "text"})
         self.assertEqual(text["type"], "text")
         payload = result["structuredContent"]
-        self.assertEqual(json.loads(text["text"]), payload)
+        self.assertIsInstance(payload, dict)
+        json.dumps(payload, allow_nan=False)
+        self.assertTrue(text["text"].strip())
+        self.assertEqual(text["text"], render.render_tool_result(name, payload, is_error=(code is not None)))
         if code is not None:
             self.assertEqual(set(payload), {"code", "message", "details"})
             self.assertEqual(payload["code"], code)
@@ -45,7 +48,7 @@ class MCPEndToEndTests(DaemonTestCase):
         })
         self.assertEqual(initialize, {
             "protocolVersion": "2025-06-18",
-            "serverInfo": {"name": "coglib", "version": "1.1.0"},
+            "serverInfo": {"name": "coglib", "version": "1.2.0"},
             "capabilities": {"tools": {"listChanged": False}},
             "instructions": CONTRACT["initialize_instructions"],
         })
@@ -64,14 +67,21 @@ class MCPEndToEndTests(DaemonTestCase):
             for tool in CONTRACT["tools"]
         }
         self.assertEqual({tool["name"]: tool for tool in tools}, expected)
-        self.assertEqual(self.assert_tool(frontend, "coglib_guide", {})["epistemic_example"],
-                         CONTRACT["epistemic_example"])
+        self.assertEqual(self.assert_tool(frontend, "coglib_guide", {}), contract.build_guide_payload())
+        invalid_params = contract.error("INVALID_ARGUMENT", field="params").to_payload()
+        self.assertEqual(frontend.call("tools/call", []), {
+            "content": [{"type": "text", "text": render.render_tool_result("", invalid_params, is_error=True)}],
+            "structuredContent": invalid_params,
+            "isError": True,
+        })
 
         self.assertEqual(self.assert_tool(frontend, "view_index", {}, code="BINDING_REQUIRED")["details"], {})
         self.assertEqual(self.assert_tool(frontend, "list_libraries", {}), {"libraries": []})
         binding = self.assert_tool(frontend, "bind_library", {"name": "认识🙂"})
         self.assertEqual(binding, {"status": "bound", "library_name": "认识🙂", "library_id": binding["library_id"]})
-        self.assert_tool(frontend, "manage_family", {"action": "create", "family_ip": "A", "topic_description": "主题"})
+        self.assertEqual(self.assert_tool(frontend, "manage_family", {
+            "action": "create", "family_ip": "A", "topic_description": "主题",
+        }), {"action": "create", "revision": 1})
         fields = ENTRY | {"belief": "完整信念🙂", "confidence": "高"}
         receipt = self.assert_tool(frontend, "write_entry", {"action": "create", "entry_ip": "A-1", **fields})
         self.assertEqual(receipt, {
@@ -81,6 +91,14 @@ class MCPEndToEndTests(DaemonTestCase):
         self.assertEqual(self.assert_tool(frontend, "query_entry", {"entry_ip": "A-1"}),
                          {"entry_ip": "A-1", "family_ip": "A", **fields, "pending_reviews": [],
                           "inbound_references": [], "outbound_references": []})
+        self.assertEqual(self.assert_tool(frontend, "search_entries", {"query": "original explanation"}), {
+            "cursor": None,
+            "results": [{
+                "entry_ip": "A-1", "family_ip": "A", "belief": fields["belief"], "confidence": "高",
+                "matched_fields": ["explanation"],
+                "fragments": [{"field": "explanation", "text": fields["explanation"]}],
+            }],
+        })
         self.assertEqual(self.assert_tool(frontend, "query_entry", {"entry_ip": "A-7"},
                                           code="ENTRY_NOT_FOUND")["details"], {"entry_ip": "A-7"})
         invalid = self.assert_tool(frontend, "query_entry", {"entry_ip": "A-1\n"}, code="INVALID_ARGUMENT")

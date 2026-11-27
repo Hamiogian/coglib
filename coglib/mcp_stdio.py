@@ -7,7 +7,7 @@ from queue import SimpleQueue
 import sys
 from threading import Event, Thread
 
-from . import contract, errors
+from . import contract, errors, render
 from .daemon import DaemonClient, canonical_workspace, ensure_daemon_running
 
 _PROTOCOL_VERSION = "2025-11-25"
@@ -63,9 +63,9 @@ def _rpc_error(code: int, message: str, request_id=None) -> dict:
     return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
 
 
-def _tool_result(result: dict, is_error: bool = False) -> dict:
+def _tool_result(tool_name: str, result: dict, is_error: bool = False) -> dict:
     return {
-        "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+        "content": [{"type": "text", "text": render.render_tool_result(tool_name, result, is_error=is_error)}],
         "structuredContent": result,
         "isError": is_error,
     }
@@ -102,11 +102,11 @@ class _Frontend:
                     if self.input_closed.is_set():
                         self.client.interrupt()
                 result = self.client.call_tool(name, args)
-            return _tool_result(result)
+            return _tool_result(name, result)
         except errors.CoglibError as exc:
             if self.client is not None and self.client.session_id is None:
                 self.close()
-            return _tool_result(exc.to_payload(), is_error=True)
+            return _tool_result(name, exc.to_payload(), is_error=True)
 
     def handle(self, message) -> dict | None:
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
@@ -120,7 +120,9 @@ class _Frontend:
         params = message.get("params", {})
         if not isinstance(params, dict):
             if method == "tools/call":
-                result = _tool_result(contract.error(errors.INVALID_ARGUMENT, field="params").to_payload(), True)
+                result = _tool_result(
+                    "", contract.error(errors.INVALID_ARGUMENT, field="params").to_payload(), is_error=True,
+                )
                 return {"jsonrpc": "2.0", "id": request_id, "result": result}
             return _rpc_error(-32602, "Invalid params", request_id)
 

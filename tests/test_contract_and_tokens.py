@@ -38,7 +38,7 @@ class ContractTests(IsolatedTestCase):
 
     def test_contract_has_ten_tools_and_exact_classification_and_error_envelopes(self):
         self.assertEqual(contract.SERVER_NAME, "coglib")
-        self.assertEqual(contract.SERVER_VERSION, "1.1.0")
+        self.assertEqual(contract.SERVER_VERSION, "1.2.0")
         self.assertEqual(len(CONTRACT["tools"]), 10)
         self.assertEqual(set(SCHEMAS), TOOLS)
         self.assertEqual(contract.TOOLS, CONTRACT["tools"])
@@ -65,22 +65,46 @@ class ContractTests(IsolatedTestCase):
 
     def test_initialization_and_guide_match_the_design_verbatim(self):
         design = (ROOT / "docs" / "design.md").read_text(encoding="utf-8")
-        instructions = design.split("### 面向 AI 的初始化说明（`initialize_instructions`）", 1)[1]
-        quote = instructions.split("\n### ", 1)[0].strip().splitlines()
-        expected = "\n".join(re.sub(r"^> ?", "", line) for line in quote)
+
+        def extract_quote(heading: str) -> str:
+            section = design.split(heading, 1)[1]
+            quote = section.split("\n### ", 1)[0].strip().splitlines()
+            return "\n".join(re.sub(r"^> ?", "", line) for line in quote)
+
+        expected = extract_quote("### 面向 AI 的初始化说明（`initialize_instructions`）")
+        expected_manual = extract_quote("### 完整认知与操作手册（`guide_manual`）")
         self.assertEqual(CONTRACT["initialize_instructions"], expected)
         self.assertEqual(contract.INITIALIZE_INSTRUCTIONS, expected)
+        self.assertEqual(CONTRACT["guide_manual"], expected_manual)
+        self.assertEqual(contract.GUIDE_MANUAL, expected_manual)
+        self.assertLess(len(expected), 800)
         expected_guide = {
-            "server_name": "coglib", "version": "1.1.0", "initialize_instructions": expected,
-            "epistemic_example": CONTRACT["epistemic_example"],
+            "server_name": "coglib", "version": "1.2.0", "initialize_instructions": expected,
+            "guide_manual": expected_manual, "epistemic_example": CONTRACT["epistemic_example"],
         }
         self.assertEqual(contract.build_guide_payload(), expected_guide)
         for guidance in (
-            "个人活体知识 Wiki", "才是跨会话连续的“你”", "重新校准置信度并修订它",
-            "何时停下来更新认知", "不必攒到任务收尾", "规律或反例", "把握程度发生了实质变化",
-            "用 write_entry 写入或修订", "一次性的操作流水、阶段进度和临时待办留在库外",
+            "个人活体知识 Wiki", "才是跨会话连续的“你”", "把注意力持续锚定在 coglib 上",
+            "开局与恢复先对齐自我", "认知一变即刻写回", "不必攒到任务末尾",
+            "<coglib:self_beliefs>", "<coglib:review_alert>", "coglib_guide",
         ):
             self.assertIn(guidance, expected)
+        for detail in ("一、如何开始与接续主体", "三、何时停下来更新认知", "六、@IP 反向传播与两级待复核"):
+            self.assertIn(detail, expected_manual)
+
+    def test_tool_descriptions_explain_the_aui_tags(self):
+        descriptions = {tool["name"]: tool["description"] for tool in CONTRACT["tools"]}
+        guidance = {
+            "view_index": "结果以 <coglib:self_beliefs> 认知视图呈现（存在待复核时附 <coglib:review_alert>）。",
+            "query_family": "结果以 <coglib:self_beliefs> 认知视图呈现（存在关联待复核时附 <coglib:review_alert>）。",
+            "query_entry": "结果以 <coglib:self_beliefs> 认知视图呈现（存在该条待复核时附 <coglib:review_alert>）。",
+            "search_entries": "结果以 <coglib:self_beliefs> 视图呈现完整信条、置信度、命中字段与片段（有下一页时附游标）。",
+            "write_entry": "库内仍有未解决项时在回执末尾以 <coglib:review_alert> 提醒。",
+            "manage_family": "库内仍有未解决待复核时在回执末尾以 <coglib:review_alert> 提醒。",
+        }
+        for tool, sentence in guidance.items():
+            with self.subTest(tool=tool):
+                self.assertIn(sentence, descriptions[tool])
 
     def test_all_sixteen_examples_pass_both_argument_validators(self):
         self.assertEqual(len(CONTRACT["example_tool_calls"]), 16)

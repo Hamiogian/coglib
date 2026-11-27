@@ -15,6 +15,7 @@ with _CONTRACT_PATH.open(encoding="utf-8") as source:
 SERVER_NAME = _CONTRACT["server_name"]
 SERVER_VERSION = _CONTRACT["version"]
 INITIALIZE_INSTRUCTIONS = _CONTRACT["initialize_instructions"]
+GUIDE_MANUAL = _CONTRACT["guide_manual"]
 TOOLS = _CONTRACT["tools"]
 STRICTLY_READONLY_TOOLS = frozenset(_CONTRACT["strictly_readonly_tools"])
 CONTENT_READ_TOOLS = frozenset(_CONTRACT["content_read_tools"])
@@ -36,6 +37,7 @@ def build_guide_payload() -> dict:
         "server_name": SERVER_NAME,
         "version": SERVER_VERSION,
         "initialize_instructions": INITIALIZE_INSTRUCTIONS,
+        "guide_manual": GUIDE_MANUAL,
         "epistemic_example": copy.deepcopy(_CONTRACT["epistemic_example"]),
     }
 
