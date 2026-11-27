@@ -14,9 +14,11 @@ from threading import Lock, RLock
 from weakref import WeakValueDictionary
 
 from .contract import error, SERVER_VERSION
-from .errors import INVALID_ARGUMENT, STORAGE_ERROR
+from .errors import IDEMPOTENCY_CONFLICT, INVALID_ARGUMENT, STORAGE_ERROR
+from .tokens import canonical_args_json
 
 SCHEMA_VERSION = SERVER_VERSION
+_SNAPSHOT_SCHEMA_VERSIONS = {"1.0.1", SCHEMA_VERSION}
 
 _LIBRARY_SCHEMA = """
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -167,7 +169,7 @@ def _probe_wal_writer(db: sqlite3.Connection) -> None:
         db.execute("PRAGMA busy_timeout=5000")
 
 
-def open_db(path: Path, readonly: bool = False) -> sqlite3.Connection:
+def open_db(path: Path, readonly: bool = False, *, rollback_journal: bool = False) -> sqlite3.Connection:
     """Open a SQLite connection owned and closed by the caller."""
     path = Path(path).resolve()
     with _connection_locks_guard:
@@ -181,6 +183,9 @@ def open_db(path: Path, readonly: bool = False) -> sqlite3.Connection:
         db = _connect(path, lock)
         try:
             _write_settings(db)
+            if rollback_journal:
+                _require_delete_journal(db, "main")
+                return db
             try:
                 if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal":
                     _probe_wal_writer(db)
@@ -193,8 +198,7 @@ def open_db(path: Path, readonly: bool = False) -> sqlite3.Connection:
                 # Recover a WAL without filesystem shared memory on this connection.
                 db.execute("PRAGMA locking_mode=EXCLUSIVE")
                 _write_settings(db)
-            if db.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
-                raise error(STORAGE_ERROR, reason="could not enable DELETE journaling")
+            _require_delete_journal(db, "main")
             db.execute("PRAGMA locking_mode=NORMAL")
             db.execute("BEGIN IMMEDIATE")
             db.rollback()
@@ -204,13 +208,23 @@ def open_db(path: Path, readonly: bool = False) -> sqlite3.Connection:
             raise
 
 
+def _require_delete_journal(db: sqlite3.Connection, schema: str) -> None:
+    if db.execute(f"PRAGMA {schema}.journal_mode=DELETE").fetchone()[0] != "delete":
+        raise error(STORAGE_ERROR, reason="could not enable DELETE journaling")
+
+
 @contextmanager
-def transaction(path: Path, *, write: bool = False, create: bool = False):
-    """Own the connection and commit or roll back a single SQLite transaction."""
+def transaction(path: Path, *, write: bool = False, create: bool = False, attach: Path | None = None):
+    """Own a SQLite transaction, optionally attaching a second DB for an atomic write."""
     try:
         if write and not create and not Path(path).is_file():
             raise FileNotFoundError(path)
-        with closing(open_db(path, readonly=not write)) as db:
+        with closing(open_db(path, readonly=not write, rollback_journal=attach is not None)) as db:
+            if attach is not None:
+                # SQLite uses a super-journal for cross-file commits in rollback journal mode.
+                db.execute("ATTACH DATABASE ? AS attached", (attach.resolve().as_uri() + "?mode=rw",))
+                _require_delete_journal(db, "attached")
+                db.execute("PRAGMA attached.synchronous=FULL")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN DEFERRED")
             with db:
                 yield db
@@ -233,8 +247,28 @@ def metadata(db: sqlite3.Connection) -> dict:
     return values
 
 
-def set_meta(db: sqlite3.Connection, key: str, value: int) -> None:
-    db.execute("UPDATE meta SET value = ? WHERE key = ?", (str(value), key))
+def set_meta(db: sqlite3.Connection, key: str, value: int | str | None) -> None:
+    db.execute("UPDATE meta SET value = ? WHERE key = ?", ("" if value is None else str(value), key))
+
+
+def request_receipt(db: sqlite3.Connection, tool: str, args: dict) -> dict | None:
+    request_id = args.get("request_id")
+    if request_id is None:
+        return None
+    previous = db.execute("SELECT * FROM idempotency_records WHERE request_id = ?", (request_id,)).fetchone()
+    if previous is None:
+        return None
+    if previous["tool"] != tool or previous["canonical_args"] != canonical_args_json(tool, args):
+        raise error(IDEMPOTENCY_CONFLICT, request_id=request_id)
+    return json.loads(previous["base_receipt_json"])
+
+
+def record_request(db: sqlite3.Connection, tool: str, args: dict, receipt: dict) -> None:
+    if (request_id := args.get("request_id")) is not None:
+        db.execute(
+            "INSERT INTO idempotency_records VALUES (?, ?, ?, ?, ?)",
+            (request_id, tool, canonical_args_json(tool, args), json_text(receipt), now()),
+        )
 
 
 def _checkpoint(db: sqlite3.Connection) -> None:
@@ -339,7 +373,7 @@ def _validate_snapshot(db: sqlite3.Connection) -> dict:
         raise error(STORAGE_ERROR, reason="snapshot failed foreign key validation")
     saved = metadata(db)
     if (
-        saved["schema_version"] != SCHEMA_VERSION or not saved["library_id"]
+        saved["schema_version"] not in _SNAPSHOT_SCHEMA_VERSIONS or not saved["library_id"]
         or (saved["library_name"] is not None and not isinstance(saved["library_name"], str))
         or any(saved[key] < 0 for key in ("revision", "content_generation", "last_used_seq"))
     ):
@@ -392,6 +426,8 @@ def restore_library_db(live_db_path: Path, snapshot_path: Path, actor: str = "ad
                         staged.executemany(
                             "INSERT INTO idempotency_records VALUES (?, ?, ?, ?, ?)", idempotency_rows
                         )
+                        set_meta(staged, "library_name", current["library_name"])
+                        set_meta(staged, "schema_version", current["schema_version"])
                         set_meta(staged, "content_generation", result["content_generation"])
                         append_audit(staged, actor, "restore", "restore", result)
                     staged.backup(live)

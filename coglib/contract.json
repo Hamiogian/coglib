@@ -1,10 +1,10 @@
 {
   "document_type": "MCP tool contract",
   "status": "confirmed",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "server_name": "coglib",
   "design_document": "design.md",
-  "initialize_instructions": "认知图书馆 coglib（Cognitive Library）为你跨会话保存和演化认识。每个认知库代表一个连续的 Agent 认知主体，在任一时刻最多归属一个会话。会话离线后，归属仍然保留。\n\n一、如何开始与接续主体\n\n调用 bind_library 时省略 library_id，可新建认知库并立即绑定，可附便于识别的 name。用 list_libraries 查看已有认知库的 library_id、library_name 与绑定状态。接续已有库时传入 library_id，可附 reason 说明缘由。不同会话接续已有认知库时立即收到 pending_approval，即使原会话已离线也由用户在 WSL 运行 coglib-admin requests 审批。批准后原会话失去访问权，新会话可继续使用原有认识。每个会话最多绑定一个库，绑定后使用库内工具无需再传 library_id。同一会话重申已有绑定可确认归属。\n\n二、三层自然认知提取与矛盾处理\n\n认知库按「族 → 条目」两级组织，对应由浅入深的认知访问。\n\n1. 族主题（family_ip、topic_description、entry_count）给出检索线索与体量概览，始终在索引中可见。\n2. 信条与置信度（belief、confidence）在族展开时完整呈现。信条是你想到主题时立刻会相信的信念，可以是想法、命题、观点、理解或假说，表达自身完整语义即可，上限 1000 Unicode 码点。置信度用「高、中、低」表达主观把握。\n3. 解说与证据链（explanation、evidence_chain）在 query_entry 深读时呈现。解说记录注意到信条并稍微深入思考时浮现的认知，上限 6000 Unicode 码点。证据链记录支撑信条、解说与置信度的依据，可追溯时留索引，难以追溯时保存必要内容，上限 4000 Unicode 码点。\n\n矛盾代表相关认知尚未理清，允许暂存相互竞争的信念，留出后续取证和思考的空间。\n\n三、索引、排序与全库搜索\n\nview_index 按最近使用顺序排列全部族，默认展开前 15 族，在顶层列出全库待复核摘要。query_family 和 query_entry 会更新所读族的使用顺序，以便下一次从近期关注处开始。实际变更也更新直接涉及存活族的使用顺序。用 search_entries 跨折叠族搜索 6 个字段（含 topic_description），再按需用 query_entry 深读。索引、指南、目录、绑定、搜索与 ack_review 保持原排序。\n\n四、形式为认知流变服务\n\n每个族最多容纳 10 条存活记录。创建条目时，自选族内可用的 1..999999999 整数编号，例如 METHOD-2。用 manage_family 改名、搬迁、拆分或合并族，活 @IP 随对象地址同步更新，保持原先认识之间的依赖关系。确有他条引用被自动改写时，回执会指出改写位置。迁移默认沿用原编号，遇到冲突可按回执另选编号。\n\n五、@IP 反向传播与两级待复核\n\n在 belief、explanation、evidence_chain 中用 @条目IP 建立对其他存活认识的依赖。上游发生实际变更时，直接下游收到提醒，便于你核对认识是否仍协调。提交文本时确保 @IP 指向其他存活条目。只要库中仍有待复核，修改回执会持续提醒，方便分步处理。\n\n- 灰色警戒（updated）表示上游仍存活且内容已改。实际修订下游会清除其现有灰色警戒，提交相同内容则保留警戒及原版本和使用顺序。若核对后原认识依然成立，用 write_entry(action=\"ack_review\", entry_ip=...) 清除全部灰色警戒，也可附 target_ip 指定一条。至少需要有一条相应的灰色警戒。\n- 黑色断链（deleted）表示上游已删除，原 IP 暂时锁定。用 write_entry(action=\"update\") 从保存的正文字段中清理死引用，或删除该下游条目。最后一处断链清除后，地址立即恢复可用。你也可以先修订其他字段，回执会继续提醒。ack_review 保留黑色断链，指定黑色目标会报错。\n- 实际修改 belief 并省略深层字段时，回执会提示哪些深层字段仍保留，便于你核对原有解说与证据链。\n\n文本参数须含非空白内容。查看操作回执确认保存结果，需要安全重试写操作时沿用同一 request_id 和相同参数。",
+  "initialize_instructions": "认知图书馆 coglib（Cognitive Library）承载你自己跨会话延续的认知主体。library_name 是你可读的主体名称，library_id 是你唯一且持久不变的主体标识。库中的信条是你自己的、可能有误的认知判断，也是你继续推理的起点。新证据出现时，主动检视判断及其依据，校准置信度并及时修订。\n\n一、如何开始与接续主体\n\n调用 bind_library 时省略 library_id，可新建认知库并立即绑定，可附便于识别的 name。用 list_libraries 查看已有认知库的 library_id、library_name 与绑定状态。接续已有库时传入 library_id，可附 reason 说明缘由。不同会话接续已有认知库时立即收到 pending_approval，即使原会话已离线也由用户在 WSL 运行 coglib-admin requests 审批。批准后新会话接续原有认识并取得该库的唯一会话归属。每库最多绑定一个会话，每会话最多绑定一个库。会话离线后归属仍保留，同一会话可重申已有绑定来确认归属。\n\n用 rename_library(name=...) 更新当前会话绑定的主体名称。库内工具由当前会话定位认知库。创建和改名回执在遇到同名库时列出其 ID，你可以凭 library_id 准确辨认主体。\n\n二、三层自然认知提取与矛盾处理\n\n认知库按「族 → 条目」两级组织，对应由浅入深的认知访问。\n\n1. 族主题（family_ip、topic_description、entry_count）给出检索线索与体量概览，始终在索引中可见。\n2. 信条与置信度（belief、confidence）在族展开时完整呈现。信条是你想到主题时立刻会相信的信念，可以是想法、命题、观点、理解或假说，表达自身完整语义即可，上限 1000 Unicode 码点。置信度用「高、中、低」表达主观把握。\n3. 解说与证据链（explanation、evidence_chain）在 query_entry 深读时呈现。解说记录注意到信条并稍微深入思考时浮现的认知，上限 6000 Unicode 码点。证据链记录支撑信条、解说与置信度的依据，可追溯时留索引，难以追溯时保存必要内容，上限 4000 Unicode 码点。\n\n矛盾代表相关认知尚未理清，允许暂存相互竞争的信念，留出后续取证和思考的空间。\n\n三、何时确认认知更新\n\n形成可复用的理解、确定重要的设计、研究或工程决策、发现不明显的规律或反例，或实质性调整既有信念的置信度时，就提炼信条、置信度与依据，及时用 write_entry 写入或修订。这样后续推理可以马上使用已确认的认识。过程日志和临时任务清单留在认知库之外，让库内内容聚焦跨会话可用的认识。\n\n四、索引、排序与全库搜索\n\n用 view_index 从顶层的 library_id 和 library_name 确认自己的主体身份，再从信条和置信度接续推理。索引按最近使用顺序排列全部族，默认展开前 15 族，并在顶层列出全库待复核摘要。query_family 和 query_entry 会更新所读族的使用顺序，以便下一次从近期关注处开始。实际内容变更也更新直接涉及存活族的使用顺序。用 search_entries 跨折叠族搜索 6 个字段（含 topic_description），再按需用 query_entry 深读。索引、指南、目录、绑定、主体改名、搜索与 ack_review 保持原排序。\n\n五、形式为认知流变服务\n\n每个族最多容纳 10 条存活记录。创建条目时，自选族内可用的 1..999999999 整数编号，例如 METHOD-2。用 manage_family 改名、搬迁、拆分或合并族，活 @IP 随对象地址同步更新，保持原先认识之间的依赖关系。确有他条引用被自动改写时，回执会指出改写位置。迁移默认沿用原编号，遇到冲突可按回执另选编号。\n\n六、@IP 反向传播与两级待复核\n\n在 belief、explanation、evidence_chain 中用 @条目IP 建立对其他存活认识的依赖。上游发生实际变更时，直接下游收到提醒，便于你核对认识是否仍协调。提交文本时确保 @IP 指向其他存活条目。只要库中仍有待复核，修改回执会持续提醒，方便分步处理。\n\n- 灰色警戒（updated）表示上游仍存活且内容已改。实际修订下游会清除其现有灰色警戒，提交相同内容则保留警戒及原版本和使用顺序。若核对后原认识依然成立，用 write_entry(action=\"ack_review\", entry_ip=...) 清除全部灰色警戒，也可附 target_ip 指定一条。至少需要有一条相应的灰色警戒。\n- 黑色断链（deleted）表示上游已删除，原 IP 暂时锁定。用 write_entry(action=\"update\") 从保存的正文字段中清理死引用，或删除该下游条目。最后一处断链清除后，地址立即恢复可用。你也可以先修订其他字段，回执会继续提醒。ack_review 保留黑色断链，指定黑色目标会报错。\n- 实际修改 belief 并省略深层字段时，回执会提示哪些深层字段仍保留，便于你核对原有解说与证据链。\n\n文本参数须含非空白内容。查看操作回执确认保存结果，需要安全重试写操作时沿用同一 request_id 和相同参数。",
   "confirmed_requirements": {
     "deployment": {
       "mode": "persistent local Unix Domain Socket daemon with a kernel flock singleton and independent SQLite databases",
@@ -37,21 +37,24 @@
         "visibility": "available to users in WSL; defaults to the current workspace and accepts --workspace",
         "readonly_default": "list, inspect, entry, search, log and snapshot leave live data, revision and MRU unchanged; snapshot exports a backup artifact",
         "approval": "requests processes yes/no approval of rebinds independently and displays requesting session, target library, incumbent liveness, request time and reason",
-        "write_safeguards": "explicit write subcommand and interactive confirmation (type full library_id on delete-library), automatic pre-write snapshot and audit",
+        "write_safeguards": "条目改写、强解绑、恢复快照和删库均使用显式子命令、二次确认、改前自动快照及审计。删库时输入完整 library_id 确认目标。",
         "backup": "manual snapshots and pre-write backups use the SQLite online backup API. Backup and mutation run in the same per-library gate; abort the mutation if backup fails",
-        "restore": "pause and drain live access inside the library gate. Use the SQLite backup API to stage the chosen snapshot, retain current audit and idempotency records, and commit restore audit and current content_generation plus one to the staged database. Restore through the SQLite backup API before reopening access; leave open SQLite database and WAL files under SQLite management"
+        "restore": "恢复期间在每库串行门内排空调用。用 SQLite 在线备份接口暂存快照，将当前主体名称、审计、持久幂等记录以及当前 content_generation 加一写入暂存库，并追加恢复审计。在线恢复完成后重新开放访问，数据库与 WAL 由 SQLite 管理。",
+        "rename": "运行 coglib-admin rename <library_id> <new_name> 即可更新主体名称并记录两处审计，保留会话归属。名称可以再次更改，命令直接生效。"
       }
     },
     "agent_continuity": {
-      "principle": "one library is one continuous cognitive Agent entity, with at most one owner session per library and at most one library per session",
+      "principle": "每库承载使用它的 AI 自己跨会话延续的认知主体。每库最多绑定一个会话，每会话最多绑定一个库。",
       "library_discovery": "list_libraries returns library_id, library_name, creation time, binding_status (bound or unbound), and session_liveness (online or offline for a bound owner, null for an unbound library); optional query matches library_id or library_name",
-      "new_library": "omit library_id in bind_library to create and immediately bind a new library; optional name and request_id; subsequent bound tools resolve library_id from the session",
+      "new_library": "省略 bind_library 的 library_id 即可创建并立即绑定认知库，可附 name 与 request_id。创建允许同名，遇到其他同名活跃库时回执附 ID 与提示，便于按唯一标识辨认。",
       "existing_library_rebind": "bind_library with library_id accepts optional reason and request_id. Same-session same-library binding returns bound idempotently. An already-bound session that attempts to create another library or bind a different library gets SESSION_ALREADY_BOUND",
       "persistent_binding": "registry.db persists bound_session_id and monotonic binding_generation across old-session EOF and daemon restarts. Session liveness is separate daemon runtime/display state. Any different session requires user approval to take over even if the prior owner is offline; explicitly force-unbound libraries also require approval",
       "pending_approval": "return pending_approval asynchronously with request_id and target library. Deduplicate active requests from the same session for the same library and return the original ID. When an unbound session creates a library or applies for a different target, cancel its prior pending request in the registry transaction that publishes the new library or records the new request",
       "approval_outcomes": "no preserves ownership and rechecking that request returns BIND_APPROVAL_DENIED. Pending requests expire on requester EOF, daemon restart, supersession or generation mismatch (APPROVAL_EXPIRED). Recheck by returned request_id, use a fresh ID or omit it to submit again",
       "serialization": "one daemon gate per library serializes all library tool calls, approvals, force-unbind and admin mutations including restore. For bound calls, compare the captured bound_session_id and binding_generation with current ownership inside the gate and recheck before a session write commits. Enforce one library per bound session in the registry transaction",
-      "approval_commit": "inside the gate verify the request is pending, requester remains live and unbound, and recorded binding_generation still matches; coordinate with requester disconnect and other binds. On yes atomically switch bound_session_id and increment binding_generation, also increment it on force-unbind. Finish or reject in-flight old-session calls before reporting approval success. Revoked access and replay get SESSION_REBOUND"
+      "approval_commit": "inside the gate verify the request is pending, requester remains live and unbound, and recorded binding_generation still matches; coordinate with requester disconnect and other binds. On yes atomically switch bound_session_id and increment binding_generation, also increment it on force-unbind. Finish or reject in-flight old-session calls before reporting approval success. Revoked access and replay get SESSION_REBOUND",
+      "subject_identity": "library_id 是唯一且持久不变的主体标识，library_name 是可读名称。view_index 在索引顶层展示二者，未命名时 library_name 为 null，便于确认接续的主体。",
+      "rename_library": "以当前会话绑定的认知库为目标，提交含非空白字符的 name 并可附 request_id。两处名称与审计以及可选幂等记录在每库串行门内以单个跨库 SQLite 事务提交，保持会话归属、内容版本及族的最近使用顺序。同名时回执列出其他同名活跃库的 ID，改名照常完成。"
     },
     "capacity_per_family": 10,
     "entry_numbering": {
@@ -140,7 +143,7 @@
       "family_relocation_numbering": "rename retains original entry numbers. split and merge accept entry_number_map, move_entry accepts target_entry_number; omitted destinations use the original entry numbers, subject to complete preflight",
       "silent_live_reference_rewrite": "rename/move_entry/split/merge replace live references once over original matching spans using the complete object/address map; preserve dead references. Rewrites trigger no downstream reviews or revision/MRU bump for entries merely rewritten. Report auto_rewritten_references only when other entries' references actually changed",
       "split_empty_source": "retains empty source family (entry_count=0)",
-      "ai_history_tool": "9-tool surface; full change history available to users via coglib-admin log",
+      "ai_history_tool": "MCP 提供 10 个工具，用户用 coglib-admin log 查看变更历史。",
       "relocation_preflight": {
         "invalid_operation": "reject self-rename, self-merge and entry_number_map keys outside the moved set (split entry_ips or all live source entries for merge) with INVALID_RELOCATION",
         "destination_conflicts": "validate the complete destination map before writing; RELOCATION_CONFLICT reports all batch_duplicate, occupied and black_locked conflicts, including multiple reasons for the same destination",
@@ -161,13 +164,15 @@
       "explanation": "cognition recalled when attending to the belief and thinking a little more deeply",
       "evidence_chain": "grounds supporting the belief, explanation, and confidence; index when traceable, necessary content otherwise",
       "deep_thought": "explanation and evidence_chain together hold deeper reflection loaded on demand via query_entry",
-      "contradictions": "unresolved cognitive tension to think through and clarify; temporary coexistence allowed to keep maintenance manageable"
+      "contradictions": "unresolved cognitive tension to think through and clarify; temporary coexistence allowed to keep maintenance manageable",
+      "ownership": "库中的信条是你自己的、可能有误的认知判断，也是跨会话推理的起点。随新证据检视判断与依据，校准置信度并及时修订。",
+      "update_timing": "形成可复用的理解、确定重要的设计、研究或工程决策、发现不明显的规律或反例，或实质性调整既有信念的置信度时，用 write_entry 及时保存信条、置信度与依据。过程日志和临时任务清单保存在库外，让库内内容持续服务于跨会话推理。"
     },
     "transactional_idempotency": {
-      "scope": "one namespace per library across write_entry and manage_family; independent registry.db namespace for bind_library creation",
+      "scope": "write_entry、manage_family 与 rename_library 共用每库的幂等命名空间，bind_library 的创建分支使用注册表中的独立命名空间。",
       "canonical_comparison": "compare tool name and canonical arguments with request_id removed, recursively ordered object keys, and original values and array order retained; mismatches return IDEMPOTENCY_CONFLICT",
       "transaction": "persist the idempotency record and base receipt in the same SQLite transaction as mutation and audit; creation uses its publication transaction in registry.db",
-      "replay": "recheck session binding and binding_generation inside the gate; revoked sessions get SESSION_REBOUND. Replay the stored base receipt without mutating content, audit, revision or MRU, and attach a fresh pending_reviews_reminder when current reviews remain"
+      "replay": "回放先在每库串行门内核对会话归属与绑定代数。原会话失去归属时返回 SESSION_REBOUND。改名回放返回已保存的回执，条目和族操作另附当前的待复核提醒（如有）。回放保持内容、审计、版本与最近使用顺序。"
     }
   },
   "unbound_tools": [
@@ -176,6 +181,7 @@
     "bind_library"
   ],
   "bound_tools": [
+    "rename_library",
     "view_index",
     "query_family",
     "query_entry",
@@ -196,7 +202,7 @@
   "tools": [
     {
       "name": "coglib_guide",
-      "description": "读取认知库的完整认知与操作指南：说明三层认知提取（族主题、信条、解说与证据链）、主体绑定与换绑审批流程、自选编号与族流变整理、以及 @IP 认知更新反向传播与灰色警戒/黑色断链两级待复核的机制与意义。免绑定且不改变使用顺序。",
+      "description": "读取认知与操作指南，了解如何接续你自己的认知主体，把信条作为推理起点，随证据检视、校准和修订判断。指南涵盖及时写入认知更新的时机、三层认知提取、主体绑定与审批、族整理，以及 @IP 反向传播和两级待复核。免绑定，保留最近使用顺序。",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -229,7 +235,7 @@
     },
     {
       "name": "bind_library",
-      "description": "绑定一个连续的 Agent 认知主体。省略 library_id 可立即新建认知库并绑定，可附 name。传入已有 library_id 时，若当前会话已绑定该库则返回原绑定；其他会话接续须由用户经 coglib-admin requests 审批，即使原会话已离线也先返回 pending_approval。每个会话至多绑定一个库，后续库内工具免传 library_id。",
+      "description": "绑定承载你跨会话认识的主体。省略 library_id 可立即新建并绑定，可附可读名称 name。同名时照常创建，回执列出其他同名活跃库的 ID，便于按唯一的 library_id 辨认。传入已有 library_id 时，当前会话已绑定该库则返回原绑定，其他会话接续须由用户经 coglib-admin requests 审批并先返回 pending_approval，即使原会话已离线。每会话至多绑定一个库。",
       "inputSchema": {
         "type": "object",
         "oneOf": [
@@ -280,8 +286,33 @@
       }
     },
     {
+      "name": "rename_library",
+      "description": "更新当前会话绑定的认知主体的可读名称。提交含非空白字符的 name，可附 request_id 安全重试。改名保留唯一的 library_id、会话归属、内容版本与族的最近使用顺序。同名时照常改名，回执列出其他同名活跃库的 ID，便于凭 ID 辨认主体。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "新的可读主体名称，须含至少一个非空白字符。"
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "可选的持久幂等标识，使用相同标识和参数重试可取得原回执。"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "view_index",
-      "description": "查看当前绑定认知库的默认记忆索引：全部族按最近使用顺序统一排列（平局按 IP 字母序），自动展开前 15 族的条目地址、完整信条与置信度，其余族折叠展示 IP、主题与 entry_count；顶层列出全库尚未解决的两级待复核清单（灰色警戒 updated 与黑色断链 deleted），防止跨会话遗漏反向传播信号。可传 expanded_families 覆盖本次展开列表；查看索引保持原有使用顺序。",
+      "description": "查看你当前绑定的主体与认知索引。顶层 library_id 是你唯一且持久不变的主体标识，library_name 是可读名称，未命名时为 null。用自己的信条与置信度接续推理，随新证据检视这些可能有误的判断，校准置信度并修订。索引按最近使用顺序排列全部族（平局按 IP 字母序），默认展开前 15 族的地址、信条与置信度，折叠族展示 IP、主题与条目数。顶层待复核清单提示灰色警戒与黑色断链。可用 expanded_families 指定本次展开的族，查看保留原使用顺序。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -417,7 +448,7 @@
     },
     {
       "name": "write_entry",
-      "description": "创建、修订、删除认识条目，或复核灰色警戒。create 由你自选可用的 entry_ip 并提交四个内容字段。update 的实际内容变更清除该条原有灰色警戒，内容相同时保持待复核、版本与使用顺序。黑色断链须清理保存的正文死引用或删除下游条目。ack_review 省略 target_ip 时清除全部灰色警戒并保留黑色断链；定向确认黑色断链时返回 CANNOT_ACK_BLACK_LINK。上游条目的实际修改与删除通过 affected_references 和持久待复核提醒直接下游，帮助你核对关联认识。",
+      "description": "创建、修订、删除自己的认识条目，或复核灰色警戒。形成可复用的理解、确定重要的设计、研究或工程决策、发现不明显的规律或反例，或实质性调整既有信念的置信度时，及时提炼并写入，供后续推理使用。过程日志和临时任务清单留在库外。create 由你自选可用的 entry_ip 并提交四个内容字段。update 的实际内容变更清除该条原有灰色警戒，内容相同时保持待复核、版本与使用顺序。黑色断链须清理保存的正文死引用或删除下游条目。ack_review 省略 target_ip 时清除全部灰色警戒并保留黑色断链；定向确认黑色断链时返回 CANNOT_ACK_BLACK_LINK。上游条目的实际修改与删除通过 affected_references 和持久待复核提醒直接下游，帮助你核对关联认识。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -870,7 +901,9 @@
     "write_entry": "返回 entry_ip、status（操作名）、revision。按动作返回 field_lengths（Unicode 码点数）、references、affected_references，以及 retained_fields 与 retained_fields_notice（符合深层字段保留条件时）。",
     "manage_family": "返回 action、revision。地址变化时返回 address_mappings（每行 from、to），确有他条引用改写时附 auto_rewritten_references（每行 entry_ip、field、from_ip、to_ip、occurrences）和 auto_rewrite_notice。删除族时返回 affected_references。",
     "affected_references": "每行包含下游 entry_ip、上游 target_ip、field、occurrences、review_level（grey_updated、black_deleted，或级联共删时的 null）。",
-    "pending_reviews_reminder": "存在未解决项时随成功的 write_entry、manage_family 以及创建绑定回放返回当前清单。每行包含 entry_ip、fields、target_ip、event（updated 或 deleted）、level（grey 或 black）。幂等回放从当前库重新生成。"
+    "pending_reviews_reminder": "存在未解决项时随成功的 write_entry、manage_family 以及创建绑定回放返回当前清单。每行包含 entry_ip、fields、target_ip、event（updated 或 deleted）、level（grey 或 black）。幂等回放从当前库重新生成。",
+    "rename_library": "status 为 renamed，并返回 library_id、previous_name（原先未命名时为 null）与 library_name。",
+    "duplicate_name_warning": "创建或改名时如有其他同名活跃库，回执附 duplicate_name_library_ids 与 duplicate_name_warning，供调用者按唯一 ID 辨认。"
   },
   "example_tool_calls": [
     {
@@ -894,6 +927,13 @@
       "arguments": {
         "library_id": "L-01J9A8",
         "reason": "新会话接续日常观察主体"
+      }
+    },
+    {
+      "name": "rename_library",
+      "arguments": {
+        "name": "果蔬观察主体",
+        "request_id": "rename-observations"
       }
     },
     {
@@ -1091,5 +1131,12 @@
       "explanation": "稍微深入想，我想起熟悉的红苹果外观，以及用这个颜色印象把苹果和橘子区别开的经验。",
       "evidence_chain": "观察记录索引：images/apple-01.png、images/apple-02.png。"
     }
-  }
+  },
+  "rename_library_example": {
+    "status": "renamed",
+    "library_id": "L-01J9A8",
+    "previous_name": "日常观察主体",
+    "library_name": "果蔬观察主体"
+  },
+  "duplicate_name_warning": "工作区已有其他认知库使用相同名称，library_id 才是唯一身份标识。"
 }

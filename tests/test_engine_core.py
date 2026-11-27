@@ -74,7 +74,8 @@ class EntryAndIndexTests(EngineTestCase):
         self.assertEqual(before[1]["A"], before[1]["B"])
         ordered = ["A", "B", *reversed(families[2:])]
         default = self.engine.view_index()
-        self.assertEqual(set(default), {"families", "pending_reviews"})
+        self.assertEqual(set(default), {"library_id", "library_name", "families", "pending_reviews"})
+        self.assertEqual((default["library_id"], default["library_name"]), ("L-ACCEPTANCE", "Acceptance"))
         self.assertEqual([row["family_ip"] for row in default["families"]], ordered)
         reviews = [{"entry_ip": "A-2", "target_ip": "A-1", "fields": ["explanation"],
                     "event": "updated", "level": "grey"}]

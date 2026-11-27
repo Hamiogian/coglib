@@ -26,6 +26,7 @@ REQUIREMENTS = _CONTRACT["confirmed_requirements"]
 RETAINED_FIELDS_NOTICE = _CONTRACT["reference_notification_example"]["retained_fields_notice"]
 AUTO_REWRITE_NOTICE = _CONTRACT["auto_rewrite_notice_example"]["auto_rewrite_notice"]
 PENDING_APPROVAL_MESSAGE = _CONTRACT["rebind_pending_example"]["message"]
+DUPLICATE_NAME_WARNING = _CONTRACT["duplicate_name_warning"]
 _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 _JSON_TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool}
 

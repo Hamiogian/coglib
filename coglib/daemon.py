@@ -446,6 +446,8 @@ class WorkspaceDaemon:
                 raise contract.error(errors.SESSION_REBOUND, library_id=library_id)
             self.registry.assert_binding(library_id, session_id, binding["binding_generation"])
             # Ownership changes also require this gate, so the check holds through commit.
+            if name == "rename_library":
+                return self.registry.rename_library(library_id, **args, actor=session_id)
             if name in ("write_entry", "manage_family"):
                 return getattr(self._engine(library_id), name)(**args, actor=session_id)
             return getattr(self._engine(library_id), name)(**args)
@@ -501,6 +503,11 @@ class WorkspaceDaemon:
             if method == "admin_log":
                 return self._admin_log(library_id, **params)
             self.registry.get_library(library_id)
+            if method == "admin_rename":
+                args = contract.validate_tool_args("rename_library", params)
+                if "request_id" in args:
+                    raise contract.error(errors.INVALID_ARGUMENT, field="request_id")
+                return self.registry.rename_library(library_id, **args, actor="admin")
             engine = self._engine(library_id)
             if method in _ADMIN_READS:
                 return getattr(engine, method)(**params)
@@ -541,7 +548,7 @@ class WorkspaceDaemon:
             return {"requests": self.registry.list_pending_requests(self._online())}
         if method in ("admin_approve_request", "admin_deny_request"):
             return self._decide(**params, approve=method == "admin_approve_request")
-        if method in _ADMIN_READS or method in _ADMIN_WRITES or method in ("admin_snapshot", "admin_log"):
+        if method in _ADMIN_READS or method in _ADMIN_WRITES or method in ("admin_snapshot", "admin_log", "admin_rename"):
             return self._admin_library(method, **params)
         if method == "admin_stop_daemon":
             self.stopping.set()

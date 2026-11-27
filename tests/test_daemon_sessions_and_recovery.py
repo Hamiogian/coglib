@@ -345,6 +345,35 @@ class JournalingTests(IsolatedTestCase):
 
 
 class SessionTests(DaemonTestCase):
+    def test_duplicate_subject_names_are_sorted_advisories_for_creation_and_rename(self):
+        shared = "共享主体"
+        warning = "工作区已有其他认知库使用相同名称，library_id 才是唯一身份标识。"
+        first, second, third = (self.client() for _ in range(3))
+        args = {"name": shared, "request_id": "create-first"}
+        initial = first.call_tool("bind_library", args)
+        first_id = initial["library_id"]
+        self.assertEqual(initial, {"status": "bound", "library_id": first_id, "library_name": shared})
+        duplicate = second.call_tool("bind_library", {"name": shared, "request_id": "create-second"})
+        second_id = duplicate["library_id"]
+        self.assertEqual(duplicate, {
+            "status": "bound", "library_id": second_id, "library_name": shared,
+            "duplicate_name_library_ids": [first_id], "duplicate_name_warning": warning,
+        })
+        self.assertEqual(second.call_tool("bind_library", {"name": shared, "request_id": "create-second"}),
+                         duplicate)
+        _, third_id = self.library(third, name="其他主体")
+        initial_duplicates = sorted((first_id, second_id))
+        rename = {"name": shared, "request_id": "rename-third"}
+        renamed = third.call_tool("rename_library", rename)
+        self.assertEqual(renamed, {
+            "status": "renamed", "library_id": third_id, "previous_name": "其他主体", "library_name": shared,
+            "duplicate_name_library_ids": initial_duplicates, "duplicate_name_warning": warning,
+        })
+        self.admin("delete-library", second_id, "--confirm-library-id", second_id)
+        self.assertEqual(third.call_tool("rename_library", rename), renamed)
+        self.assertEqual(third.call_tool("rename_library", {"name": shared})["duplicate_name_library_ids"],
+                         [first_id])
+
     def test_bind_validation_discovery_same_library_and_single_library_constraint(self):
         owner = self.client()
         self.assert_error("BINDING_REQUIRED", owner.call_tool, "view_index", {})
@@ -389,7 +418,8 @@ class SessionTests(DaemonTestCase):
         self.assertEqual(db_rows(self.registry_path, "SELECT * FROM registry_audit"), registry_audit)
         self.assertEqual(engine.admin_inspect(), content_before)
         self.assertEqual(engine.admin_log(), audit_before)
-        self.assertEqual(other.call_tool("view_index", {}), {"families": [], "pending_reviews": []})
+        self.assertEqual(other.call_tool("view_index", {}),
+                         {"library_id": other_id, "library_name": "second", "families": [], "pending_reviews": []})
 
     def test_offline_owner_still_requires_approval_and_denial_preserves_owner(self):
         owner, library_id = self.library(name="offline owner")
@@ -552,6 +582,45 @@ class HandoffSerializationTests(IsolatedTestCase):
 
     def write(self):
         return self.service.tool(self.old, "write_entry", self.write_args)
+
+    def test_failed_rename_receipt_write_rolls_back_both_names_and_audits(self):
+        with store.transaction(self.path, write=True) as db:
+            db.execute(
+                """CREATE TRIGGER reject_rename BEFORE INSERT ON idempotency_records
+                   BEGIN SELECT RAISE(ABORT, 'simulated receipt failure'); END"""
+            )
+        rename = {"name": "新名称", "request_id": "rename-retry"}
+        self.assert_error("STORAGE_ERROR", self.service.tool, self.old, "rename_library", rename)
+        self.assertIsNone(self.service.tool(self.old, "view_index", {})["library_name"])
+        self.assertIsNone(self.registry.get_library(self.library_id)["library_name"])
+        for db_path, table in ((self.path, "audit_log"), (self.registry.db_path, "registry_audit")):
+            self.assertEqual(db_rows(db_path, f"SELECT action FROM {table} WHERE action = 'rename'"), [])
+        self.assertEqual(db_rows(self.path, "SELECT * FROM idempotency_records"), [])
+        with store.transaction(self.path, write=True) as db:
+            db.execute("DROP TRIGGER reject_rename")
+        receipt = self.service.tool(self.old, "rename_library", rename)
+        self.assertEqual(receipt["library_name"], "新名称")
+        self.approve()
+        self.assert_error("SESSION_REBOUND", self.service.tool, self.old, "rename_library", rename)
+        self.assertEqual(self.service.tool(self.new, "rename_library", rename), receipt)
+
+    def test_concurrent_subject_renames_and_discovery_serialize_consistently(self):
+        other = self.session()
+        other_id = self.service.tool(other, "bind_library", {"name": "另一主体"})["library_id"]
+        rename = {"name": "共享主体"}
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            first = pool.submit(self.service.tool, self.old, "rename_library", rename)
+            second = pool.submit(self.service.admin, "admin_rename", rename | {"library_id": other_id})
+            reads = pool.submit(self.service.tool, self.new, "list_libraries", {})
+            receipts = [first.result(TIMEOUT), second.result(TIMEOUT)]
+            self.assertEqual(len(reads.result(TIMEOUT)["libraries"]), 2)
+        warnings = [receipt for receipt in receipts if "duplicate_name_library_ids" in receipt]
+        self.assertEqual(len(warnings), 1)
+        winner, = warnings
+        self.assertEqual(winner["duplicate_name_library_ids"],
+                         list({self.library_id, other_id} - {winner["library_id"]}))
+        for session in (self.old, other):
+            self.assertEqual(self.service.tool(session, "view_index", {})["library_name"], "共享主体")
 
     def test_in_flight_old_write_commits_before_approval_enters_same_library_gate(self):
         staged, allow_commit, approval_waiting = Event(), Event(), Event()

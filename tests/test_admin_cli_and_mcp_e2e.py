@@ -45,7 +45,7 @@ class MCPEndToEndTests(DaemonTestCase):
         })
         self.assertEqual(initialize, {
             "protocolVersion": "2025-06-18",
-            "serverInfo": {"name": "coglib", "version": "1.0.1"},
+            "serverInfo": {"name": "coglib", "version": "1.1.0"},
             "capabilities": {"tools": {"listChanged": False}},
             "instructions": CONTRACT["initialize_instructions"],
         })
@@ -53,7 +53,7 @@ class MCPEndToEndTests(DaemonTestCase):
         self.assertEqual(frontend.call("ping"), {})
         tools = frontend.call("tools/list")["tools"]
         readonly = {"coglib_guide", "list_libraries", "view_index", "search_entries"}
-        self.assertEqual(len(tools), 9)
+        self.assertEqual(len(tools), 10)
         self.assertEqual({tool["name"] for tool in tools if tool.get("annotations", {}).get("readOnlyHint") is True},
                          readonly)
         expected = {
@@ -93,6 +93,62 @@ class MCPEndToEndTests(DaemonTestCase):
 
     def test_content_length_json(self):
         self.exercise_stdio(framed=True)
+
+    def test_rename_updates_subject_identity_and_replays_the_original_receipt_after_handoff(self):
+        frontend = self.mcp()
+        rename = {"name": "可复用认识🙂", "request_id": "rename-once"}
+        self.assert_tool(frontend, "rename_library", rename, code="BINDING_REQUIRED")
+        library_id = self.assert_tool(frontend, "bind_library", {})["library_id"]
+        initial = self.assert_tool(frontend, "view_index", {})
+        self.assertEqual(initial, {
+            "library_id": library_id, "library_name": None, "families": [], "pending_reviews": [],
+        })
+        for invalid in ({"name": "\t　"}, rename | {"library_id": library_id}):
+            self.assert_tool(frontend, "rename_library", invalid, code="INVALID_ARGUMENT")
+        path = self.library_path(library_id)
+        self.assert_tool(frontend, "manage_family", {
+            "action": "create", "family_ip": "A", "topic_description": "方法",
+        })
+        self.assert_tool(frontend, "write_entry", {
+            "action": "create", "entry_ip": "A-1", "request_id": "write-once", **ENTRY,
+        })
+        before = self.admin("inspect", library_id)
+        mru = db_rows(path, "SELECT family_ip, last_used_seq FROM families")
+        binding = db_rows(self.registry_path, "SELECT bound_session_id, binding_generation FROM libraries")
+        actor = binding[0][0]
+        self.assert_tool(frontend, "rename_library", rename | {"request_id": "write-once"},
+                         code="IDEMPOTENCY_CONFLICT")
+        receipt = self.assert_tool(frontend, "rename_library", rename)
+        self.assertEqual(receipt, {
+            "status": "renamed", "library_id": library_id, "previous_name": None, "library_name": rename["name"],
+        })
+        self.assertEqual(self.admin("inspect", library_id), before | {"library_name": rename["name"]})
+        self.assertEqual(db_rows(path, "SELECT value FROM meta WHERE key = 'library_name'"), [(rename["name"],)])
+        self.assertEqual(db_rows(path, "SELECT family_ip, last_used_seq FROM families"), mru)
+        self.assertEqual(db_rows(self.registry_path, "SELECT bound_session_id, binding_generation FROM libraries"),
+                         binding)
+        catalog = self.assert_tool(frontend, "list_libraries", {"query": rename["name"]})
+        self.assertEqual(catalog, self.admin("list", "--query", rename["name"]))
+        self.assertEqual([(row["library_id"], row["library_name"]) for row in catalog["libraries"]],
+                         [(library_id, rename["name"])])
+        index = self.assert_tool(frontend, "view_index", {})
+        self.assertEqual(index, {key: (rename["name"] if key == "library_name" else before[key]) for key in initial})
+        for db_path, table in ((path, "audit_log"), (self.registry_path, "registry_audit")):
+            self.assertEqual(db_rows(db_path, f"SELECT actor, tool, action FROM {table} WHERE action = 'rename'"),
+                             [(actor, "rename_library", "rename")])
+
+        self.assertEqual(self.assert_tool(frontend, "rename_library", rename), receipt)
+        self.assert_tool(frontend, "rename_library", rename | {"name": "冲突名称"}, code="IDEMPOTENCY_CONFLICT")
+        self.assertEqual(self.admin("inspect", library_id), before | {"library_name": rename["name"]})
+        self.assertEqual([row["source"] for row in self.admin("log", library_id) if row["action"] == "rename"],
+                         ["registry", "library"])
+        successor = self.client()
+        request = successor.call_tool("bind_library", {"library_id": library_id})
+        self.admin("requests", "--request-id", request["request_id"], "--decision", "yes")
+        self.assert_tool(frontend, "rename_library", rename, code="SESSION_REBOUND")
+        self.admin("rename", library_id, "后续名称")
+        self.assertEqual(successor.call_tool("rename_library", rename), receipt)
+        self.assertEqual(successor.call_tool("view_index", {})["library_name"], "后续名称")
 
     def test_stdin_eof_expires_takeover_while_backend_rpc_is_blocked(self):
         registry = Registry(self.workspace)
@@ -184,6 +240,63 @@ class AdminCLITests(DaemonTestCase):
         self.assertEqual(db_rows(engine.db_path, "SELECT family_ip, last_used_seq FROM families ORDER BY family_ip"),
                          before_mru)
         self.assertEqual(engine.admin_log(), audit)
+
+    def test_rename_cli_updates_both_names_and_audits_without_snapshot_or_rebind(self):
+        owner, library_id = self.library(name="旧\n名称")
+        other, first_id = self.library(name="共享名称")
+        other.close()
+        self.admin("rename", "L-MISSING", "有效名称", code="LIBRARY_NOT_FOUND")
+        self.admin("rename", library_id, " 　\t", code="INVALID_ARGUMENT")
+        before = self.admin("inspect", library_id)
+        result = subprocess.run(
+            [str(ADMIN), "--workspace", str(self.workspace), "rename", library_id, "共享名称"],
+            cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PROCESS_TIMEOUT,
+        )
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        self.assertEqual(result.stdout, f"{library_id}  旧\\n名称 -> 共享名称\n")
+        warning = "工作区已有其他认知库使用相同名称，library_id 才是唯一身份标识。"
+        self.assertEqual(result.stderr, f"警告  {warning} 同名库 ID 为 {first_id}。\n")
+        self.assertEqual(owner.call_tool("view_index", {})["library_name"], "共享名称")
+        self.assertEqual(self.admin("inspect", library_id), before | {"library_name": "共享名称"})
+
+        receipt = self.admin("rename", library_id, "独立名称")
+        self.assertEqual(receipt, {
+            "status": "renamed", "library_id": library_id, "previous_name": "共享名称", "library_name": "独立名称",
+        })
+        duplicate = self.admin("rename", first_id, "独立名称")
+        self.assertEqual(duplicate, {
+            **receipt, "library_id": first_id, "duplicate_name_library_ids": [library_id],
+            "duplicate_name_warning": warning,
+        })
+        self.assertEqual(owner.call_tool("view_index", {})["library_name"], "独立名称")
+        self.assertEqual(list(self.snapshots.iterdir()), [])
+        events = [row for row in self.admin("log", library_id) if row["action"] == "rename"]
+        self.assertEqual(len(events), 4)
+        for row in events:
+            self.assertEqual((row["actor"], row["tool"]), ("admin", "rename_library"))
+        row, = db_rows(self.registry_path, "SELECT library_name FROM libraries WHERE library_id = ?", (library_id,))
+        self.assertEqual(row, ("独立名称",))
+        self.assertEqual(db_rows(self.library_path(library_id), "SELECT value FROM meta WHERE key = 'library_name'"),
+                         [("独立名称",)])
+
+    def test_restore_older_snapshot_preserves_newer_subject_name_and_rename_receipt(self):
+        owner, library_id = self.library(name="快照名称")
+        self.seed(owner, belief="快照信条")
+        snapshot = Path(self.admin("snapshot", library_id)["snapshot_path"])
+        with closing(sqlite3.connect(snapshot)) as db, db:
+            db.execute("UPDATE meta SET value = '1.0.1' WHERE key = 'schema_version'")
+        rename = {"name": "当前名称", "request_id": "rename-after-snapshot"}
+        receipt = owner.call_tool("rename_library", rename)
+        owner.call_tool("write_entry", {"action": "update", "entry_ip": "A-1", "belief": "新的信条"})
+        self.admin("restore", library_id, snapshot, "--yes")
+        index = owner.call_tool("view_index", {})
+        inspected = self.admin("inspect", library_id)
+        catalog, = self.admin("list")["libraries"]
+        self.assertEqual({row["library_name"] for row in (index, inspected, catalog)}, {"当前名称"})
+        self.assertEqual(index["families"][0]["entries"][0]["belief"], "快照信条")
+        self.assertEqual(owner.call_tool("rename_library", rename), receipt)
+        self.assertEqual(db_rows(self.library_path(library_id), "SELECT value FROM meta WHERE key = 'library_name'"),
+                         [("当前名称",)])
 
     def assert_decision(self, requester, args, decision_result, decision):
         library_id, request_id = args["library_id"], args["request_id"]

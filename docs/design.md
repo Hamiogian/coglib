@@ -1,8 +1,8 @@
 # 认知图书馆 coglib MCP 设计规格书
 
-服务名 `coglib` · 版本 `1.0.1` · 状态 `confirmed` · 日期 2026-11-27
+服务名 `coglib` · 版本 `1.1.0` · 状态 `confirmed` · 日期 2026-11-27
 
-认知图书馆 coglib（Cognitive Library）为子代理提供跨会话保存、组织、演化与恢复主观认识的认知库。每个认知库代表一个连续的 Agent 认知主体。本文面向开发者、运维者与接入的 AI，说明操作规则及其认知目的。配套 JSON Schema 与调用示例见 [MCP 工具契约 v1.0.1](contract.json)。
+认知图书馆 coglib（Cognitive Library）为子代理提供跨会话保存、组织、演化与恢复主观认识的认知库。每个认知库承载使用它的 AI 自己的连续认知主体。本文面向开发者、运维者与接入的 AI，说明操作规则及其认知目的。配套 JSON Schema 与调用示例见 [MCP 工具契约 v1.1.0](contract.json)。
 
 ---
 
@@ -12,6 +12,8 @@
 
 ### 1. 每个认知库承载一个连续的 Agent 认知主体
 对权重固定的大语言模型而言，持久记忆构成了主体跨时间延续的实体。**掌握并持续使用同一个认知库的 AI 是一个连续的 Agent 对象**，单次会话只是该主体在某一时间段内的运行片段。
+
+库中的信条是 AI 自己对证据作出的、可能有误的认知判断，也是接续推理的起点。AI 可以通过 `view_index` 确认自身的主体名称和标识，取出相关信条与依据，随新证据检查结论、校准置信度并及时修订。形成可复用的理解、确定重要的设计、研究或工程决策、发现不明显的规律或反例，以及实质性调整既有信念的置信度，都是立即提炼并用 `write_entry` 写入的时机。过程日志和临时任务清单保存在认知库之外，让库内内容持续服务于跨会话推理。
 
 由此推出架构要求：
 - **主体唯一性**：同一时间内，对同一个认知库只允许存在一个活跃绑定会话，防止多会话并发写入导致认知主体分裂。
@@ -50,11 +52,11 @@ AI 在多轮打磨之前，知识族的划分与条目编号往往处于不断�
 | --- | --- |
 | 后台与存储 | 通用 stdio 前端 `coglib-mcp` 按需唤起本地 UDS 守护进程。隐藏目录 `.coglib/` 存放 `registry.db`、`libraries/<library_id>.db`、`snapshots/` 与 `runtime.json`。原生 Linux 运行时目录存放 socket 与锁。 |
 | 主体绑定 | 每库最多一个持久绑定，每会话最多绑定一个认知库。`list_libraries` 以 `library_id`、`library_name` 与绑定状态标识已有主体。调用 `bind_library` 时省略 `library_id` 可新建并立即绑定，接续已有认知库须经 `coglib-admin requests` 审批。 |
-| 后台 CLI | 在 WSL 运行 `coglib-admin` 查看、查询、导出快照及审计。人工写操作经显式子命令、二次确认与改前快照，并记录审计。 |
+| 后台 CLI | 在 WSL 运行 `coglib-admin` 查看、查询、导出快照及审计。主体改名立即生效并记录审计。条目改写、强解绑、恢复及删库经二次确认与改前快照，并记录审计。 |
 | 容量与文本 | 每族最多 10 条存活记录，AI 自选 `1..999999999` 中可用的条目编号。信条、解说、证据链上限分别为 1000/6000/4000 Unicode 码点，置信度为 `高`、`中`、`低`。 |
-| 索引与搜索 | `view_index` 按 `last_used_seq` 统一排序，默认展开前 15 族，顶层列出待复核摘要。`search_entries` 在全库 6 个字段搜索，默认每页 5 条、上限 50 条，游标绑定查询与 `content_generation`。 |
+| 索引与搜索 | `view_index` 顶层展示主体标识、名称与待复核摘要，按 `last_used_seq` 统一排序并默认展开前 15 族。`search_entries` 在全库 6 个字段搜索，默认每页 5 条、上限 50 条，游标绑定查询与 `content_generation`。 |
 | 引用与待复核 | 正文中的活 `@IP` 支持一层反向传播。上游修改引发灰色警戒，上游删除留下黑色断链并锁定地址。结构整理同步改写活引用并预检目标地址与字段长度。 |
-| 工具范围 | 9 个 MCP 工具。变更历史由用户通过 `coglib-admin log` 查看。 |
+| 工具范围 | 10 个 MCP 工具。变更历史由用户通过 `coglib-admin log` 查看。 |
 
 ## 三、后台架构、主体绑定与防误改机制
 
@@ -83,6 +85,7 @@ $XDG_RUNTIME_DIR/coglib/<workspace_hash>/   （回退到 /tmp/coglib-<uid>/<work
 ### 2. 发现、绑定与换绑审批
 
 - **发现**：`list_libraries` 可按 `library_id` 或 `library_name` 字面过滤，返回已有认知库的 ID、名称、创建时间、`binding_status`（`bound` / `unbound`）与 `session_liveness`（有绑定时为 `online` / `offline`，无绑定时为 `null`），省略认知正文。
+- **主体名称与改名**：`library_id` 是唯一且持久不变的主体标识，`library_name` 是可读的主体名称。AI 用 `rename_library(name=...)` 为当前会话绑定的主体改名，可附 `request_id` 安全重试。新建与改名均允许同名，回执仅在存在其他同名活跃库时列出其 ID 并附提示，便于凭 ID 辨认主体。改名保持绑定、认知内容版本和族的最近使用顺序。在每库串行门内，注册表与库使用 SQLite 的回滚日志进行跨库原子提交，一并保存名称、两处审计和可选幂等回执。
 - **新建**：调用 `bind_library` 时省略 `library_id`，可附识别用的 `name` 与重试用的 `request_id`。创建成功后立即绑定，后续需绑定的工具从会话取得 `library_id`。`bind_library` 的另一分支须提供已有 `library_id`，可附 `reason` 与 `request_id`。两个分支分别拒绝额外字段，空字符串 ID 和混用 `name` / `reason` 均属无效参数。
 - **单会话单库**：当前会话再次绑定同一库，幂等返回 `bound`。已绑定会话请求另建或绑定其他库时返回 `SESSION_ALREADY_BOUND`。重试同一创建请求按事务幂等规则处理。注册表用事务内唯一性约束保证同一会话最多拥有一个库，即使针对不同认知库的请求并发到达。
 - **持久归属与在线状态**：`registry.db` 持久保存 `bound_session_id` 与单调递增的 `binding_generation`。旧会话 EOF、失联或守护进程重启只改变运行时在线显示，保留归属与绑定代数。任何不同会话接续已有库均须审批。显式强解绑后，已有库的接续仍走审批。
@@ -94,9 +97,11 @@ $XDG_RUNTIME_DIR/coglib/<workspace_hash>/   （回退到 /tmp/coglib-<uid>/<work
 
 用户在 WSL 运行 `coglib-admin`，以当前目录为默认工作区，也可通过 `--workspace` 指定。日常 `list`、`inspect`、`entry`、`search`、`log` 与手动 `snapshot` 对在线认知数据只读，保持 `revision` 和最近使用顺序。换绑由 `requests` 独立处理。
 
+用户运行 `coglib-admin rename <library_id> <new_name>` 可立即更新主体名称。命令记录两处审计并保留当前会话归属，回执显示旧名称、新名称及适用的同名提示。名称可再次更改，因此直接执行即可。
+
 人工改写、强制解绑、恢复快照与删除整库须使用显式子命令（如 `admin-write`、`force-unbind`、`restore`、`delete-library`），二次确认（删整库手输完整 `library_id`），并在修改前自动备份至 `.coglib/snapshots/`，记录审计。手动与改前快照均用 SQLite online backup API 取得一致副本。自动备份及随后的变更持有同一个每库串行门，备份失败即停止本次变更。
 
-恢复时暂停该库的在线访问并排空调用。以 SQLite backup API 将所选快照复制到暂存数据库，保留当前库的审计与持久幂等记录，并用当前在线库的 `content_generation` 高水位加一，随恢复审计写入暂存库。再用 SQLite backup API 一致地恢复到在线库，完成后才恢复访问。在线打开的 SQLite 数据库文件及其 WAL 始终交给 SQLite 管理。这样即使恢复到较早内容，旧分页游标也会失效，提交过的请求仍可安全重试。
+恢复时暂停该库的在线访问并排空调用。以 SQLite backup API 将所选快照复制到暂存数据库，保留当前库的主体名称、审计与持久幂等记录，并用当前在线库的 `content_generation` 高水位加一，随恢复审计写入暂存库。再用 SQLite backup API 一致地恢复到在线库，完成后才恢复访问。在线打开的 SQLite 数据库文件及其 WAL 始终交给 SQLite 管理。这样即使恢复到较早内容，主体名称也与目录一致，旧分页游标会失效，提交过的请求仍可安全重试。
 
 ### 4. 整库创建、删除与启动对账
 
@@ -126,6 +131,7 @@ $XDG_RUNTIME_DIR/coglib/<workspace_hash>/   （回退到 /tmp/coglib-<uid>/<work
 
 ### 2. 默认索引（`view_index`）与最近使用顺序
 
+- **主体身份**：顶层 `library_id` 和 `library_name` 与索引内容取自同一个读取事务，`library_name` 在未命名时为 `null`。用这两个字段确认你正在接续自己的哪个主体。
 - **统一排序与分层展开**：`view_index` 将认知库中全部存活族按 `last_used_seq` 从大到小统一排列（平局按 `family_ip` 字母序升序）；默认自动展开前 15 个族，第 16 个族起折叠。
   - **折叠族字段**：`family_ip`、`topic_description`、`entry_count`。
   - **展开族字段**：在折叠族字段基础上，附加该族全部存活条目的 `entry_ip`、完整 `belief` 与 `confidence`（以及该条是否处于待复核的状态摘要）。
@@ -178,9 +184,9 @@ $XDG_RUNTIME_DIR/coglib/<workspace_hash>/   （回退到 /tmp/coglib-<uid>/<work
 
 ### 4. 持久请求幂等
 
-`write_entry` 与 `manage_family` 的 `request_id` 在每库共享同一命名空间，创建分支的 `bind_library` 使用 `registry.db` 中独立的创建命名空间。以工具名和规范参数比较请求，去除 `request_id` 并递归规范化对象键顺序，保留实参值和数组顺序。相同 ID 对应其他工具或不同规范参数时返回 `IDEMPOTENCY_CONFLICT`。
+`write_entry`、`manage_family` 与 `rename_library` 的 `request_id` 在每库共享同一命名空间，创建分支的 `bind_library` 使用 `registry.db` 中独立的创建命名空间。以工具名和规范参数比较请求，去除 `request_id` 并递归规范化对象键顺序，保留实参值和数组顺序。相同 ID 对应其他工具或不同规范参数时返回 `IDEMPOTENCY_CONFLICT`。
 
-将已接受操作的幂等记录和基础回执，与变更及审计写在同一个 SQLite 事务内。创建在发布认知库的注册表事务内完成该记录。回放先在串行门内复核当前会话绑定及代数，已失去访问权时返回 `SESSION_REBOUND`。回放已提交的基础回执时，按当前库状态重新生成 `pending_reviews_reminder`（有未解决项时附带），保持内容、审计、版本和 MRU 不变。
+将已接受操作的幂等记录和基础回执，与变更及审计写在同一个 SQLite 事务内。创建在发布认知库的注册表事务内完成该记录。回放先在串行门内复核当前会话绑定及代数，已失去访问权时返回 `SESSION_REBOUND`。改名回放返回原回执。条目与族操作回放返回已保存的基础回执，并附当前待复核提醒（如有）。回放保持内容、审计、版本和最近使用顺序。
 
 ## 六、协议层 AI 认知传达规范（初始化说明与工具引导）
 
@@ -188,11 +194,13 @@ MCP 协议层（`initialize` 说明、`coglib_guide`、每个工具的 `descript
 
 ### 面向 AI 的初始化说明（`initialize_instructions`）
 
-> 认知图书馆 coglib（Cognitive Library）为你跨会话保存和演化认识。每个认知库代表一个连续的 Agent 认知主体，在任一时刻最多归属一个会话。会话离线后，归属仍然保留。
+> 认知图书馆 coglib（Cognitive Library）承载你自己跨会话延续的认知主体。library_name 是你可读的主体名称，library_id 是你唯一且持久不变的主体标识。库中的信条是你自己的、可能有误的认知判断，也是你继续推理的起点。新证据出现时，主动检视判断及其依据，校准置信度并及时修订。
 >
 > 一、如何开始与接续主体
 >
-> 调用 bind_library 时省略 library_id，可新建认知库并立即绑定，可附便于识别的 name。用 list_libraries 查看已有认知库的 library_id、library_name 与绑定状态。接续已有库时传入 library_id，可附 reason 说明缘由。不同会话接续已有认知库时立即收到 pending_approval，即使原会话已离线也由用户在 WSL 运行 coglib-admin requests 审批。批准后原会话失去访问权，新会话可继续使用原有认识。每个会话最多绑定一个库，绑定后使用库内工具无需再传 library_id。同一会话重申已有绑定可确认归属。
+> 调用 bind_library 时省略 library_id，可新建认知库并立即绑定，可附便于识别的 name。用 list_libraries 查看已有认知库的 library_id、library_name 与绑定状态。接续已有库时传入 library_id，可附 reason 说明缘由。不同会话接续已有认知库时立即收到 pending_approval，即使原会话已离线也由用户在 WSL 运行 coglib-admin requests 审批。批准后新会话接续原有认识并取得该库的唯一会话归属。每库最多绑定一个会话，每会话最多绑定一个库。会话离线后归属仍保留，同一会话可重申已有绑定来确认归属。
+>
+> 用 rename_library(name=...) 更新当前会话绑定的主体名称。库内工具由当前会话定位认知库。创建和改名回执在遇到同名库时列出其 ID，你可以凭 library_id 准确辨认主体。
 >
 > 二、三层自然认知提取与矛盾处理
 >
@@ -204,15 +212,19 @@ MCP 协议层（`initialize` 说明、`coglib_guide`、每个工具的 `descript
 >
 > 矛盾代表相关认知尚未理清，允许暂存相互竞争的信念，留出后续取证和思考的空间。
 >
-> 三、索引、排序与全库搜索
+> 三、何时确认认知更新
 >
-> view_index 按最近使用顺序排列全部族，默认展开前 15 族，在顶层列出全库待复核摘要。query_family 和 query_entry 会更新所读族的使用顺序，以便下一次从近期关注处开始。实际变更也更新直接涉及存活族的使用顺序。用 search_entries 跨折叠族搜索 6 个字段（含 topic_description），再按需用 query_entry 深读。索引、指南、目录、绑定、搜索与 ack_review 保持原排序。
+> 形成可复用的理解、确定重要的设计、研究或工程决策、发现不明显的规律或反例，或实质性调整既有信念的置信度时，就提炼信条、置信度与依据，及时用 write_entry 写入或修订。这样后续推理可以马上使用已确认的认识。过程日志和临时任务清单留在认知库之外，让库内内容聚焦跨会话可用的认识。
 >
-> 四、形式为认知流变服务
+> 四、索引、排序与全库搜索
+>
+> 用 view_index 从顶层的 library_id 和 library_name 确认自己的主体身份，再从信条和置信度接续推理。索引按最近使用顺序排列全部族，默认展开前 15 族，并在顶层列出全库待复核摘要。query_family 和 query_entry 会更新所读族的使用顺序，以便下一次从近期关注处开始。实际内容变更也更新直接涉及存活族的使用顺序。用 search_entries 跨折叠族搜索 6 个字段（含 topic_description），再按需用 query_entry 深读。索引、指南、目录、绑定、主体改名、搜索与 ack_review 保持原排序。
+>
+> 五、形式为认知流变服务
 >
 > 每个族最多容纳 10 条存活记录。创建条目时，自选族内可用的 1..999999999 整数编号，例如 METHOD-2。用 manage_family 改名、搬迁、拆分或合并族，活 @IP 随对象地址同步更新，保持原先认识之间的依赖关系。确有他条引用被自动改写时，回执会指出改写位置。迁移默认沿用原编号，遇到冲突可按回执另选编号。
 >
-> 五、@IP 反向传播与两级待复核
+> 六、@IP 反向传播与两级待复核
 >
 > 在 belief、explanation、evidence_chain 中用 @条目IP 建立对其他存活认识的依赖。上游发生实际变更时，直接下游收到提醒，便于你核对认识是否仍协调。提交文本时确保 @IP 指向其他存活条目。只要库中仍有待复核，修改回执会持续提醒，方便分步处理。
 >
@@ -243,10 +255,11 @@ MCP 协议层（`initialize` 说明、`coglib_guide`、每个工具的 `descript
 
 | 工具 | 绑定要求 | 更新 MRU | 参数要点与返回 |
 | --- | --- | --- | --- |
-| `coglib_guide` | 免绑定 | 否 | 无参数，返回认识论、绑定审批、反向传播与待复核指南。 |
+| `coglib_guide` | 免绑定 | 否 | 无参数，返回主体自我检视、认知写入时机、绑定审批、反向传播与待复核指南。 |
 | `list_libraries` | 免绑定 | 否 | 可选 `query`，返回 `library_id`、`library_name`、创建时间、绑定及在线状态。 |
 | `bind_library` | 免绑定 | 否 | 省略 `library_id` 时可附 `name` 新建并绑定，传入已有 `library_id` 时可附 `reason`，两个分支均可附 `request_id`。 |
-| `view_index` | 需绑定 | 否 | 可选 `expanded_families`（≤15），返回全库族索引与顶层待复核摘要。 |
+| `rename_library` | 需绑定 | 否 | 提供非空白 `name`，可附 `request_id`，返回当前绑定主体的新旧名称。 |
+| `view_index` | 需绑定 | 否 | 可选 `expanded_families`（≤15），返回主体标识、名称、全库族索引与待复核摘要。 |
 | `query_family` | 需绑定 | 是 | 按精确 `family_ip` 返回主题、条目数、全部信条与置信度，以及待复核。 |
 | `query_entry` | 需绑定 | 是 | 按精确 `entry_ip` 返回完整四字段、所属族、引用及待复核。 |
 | `search_entries` | 需绑定 | 否 | 字面搜索或多词搜索，支持过滤与分页，返回完整信条、置信度和标注片段。 |
@@ -297,6 +310,8 @@ MCP 协议层（`initialize` 说明、`coglib_guide`、每个工具的 `descript
 | 工具或字段 | 成功回执约定 |
 | --- | --- |
 | `bind_library` | status 为 bound 或 pending_approval，并返回 library_id、library_name。待审批回执附 request_id 和 message。 |
+| `rename_library` | status 为 renamed，并返回 library_id、previous_name（原先未命名时为 null）与 library_name。 |
+| 同名提示 | 创建或改名时如有其他同名活跃库，回执附 duplicate_name_library_ids 与 duplicate_name_warning，供调用者按唯一 ID 辨认。 |
 | `write_entry` | 返回 entry_ip、status（操作名）、revision。按动作返回 field_lengths（Unicode 码点数）、references、affected_references，以及 retained_fields 与 retained_fields_notice（符合深层字段保留条件时）。 |
 | `manage_family` | 返回 action、revision。地址变化时返回 address_mappings（每行 from、to），确有他条引用改写时附 auto_rewritten_references（每行 entry_ip、field、from_ip、to_ip、occurrences）和 auto_rewrite_notice。删除族时返回 affected_references。 |
 | `affected_references` | 每行包含下游 entry_ip、上游 target_ip、field、occurrences、review_level（grey_updated、black_deleted，或级联共删时的 null）。 |
@@ -310,6 +325,5 @@ MCP 协议层（`initialize` 说明、`coglib_guide`、每个工具的 `descript
 4. **分层与搜索**：验证 10 条容量、编号上下限、非空与码点上限、默认索引展开与 MRU、6 字段搜索与页大小。并发校验游标和读页使用同一快照，验证正文、置信度、族主题、地址、自动改写和恢复均使旧游标失效。
 5. **引用与待复核**：覆盖词法边界、只扫描三个正文字段、灰黑混合时的定向与无范围复核、无变化与实际更新、对象移址与复用、级联共删和最后一处断链解锁。校验每条受影响引用均带 `target_ip`。
 6. **族重组**：覆盖自改名、自合并、越出移动集合的键、完整冲突报告、新族与现有族黑锁范围、原区间单遍改写、Unicode 码点预检及原子拒绝。校验他条改写回执与拆空保留空族。
-7. **事务重试与协议**：验证提交后断连可重试、同 ID 不同参数或工具报冲突、旧会话回放被拒绝、回放附当前待复核。校验 9 个工具的 schema、示例、初始化说明、只读分类、错误和回执约定。
-
-*本规格面向独立的认知图书馆 coglib 服务。仓库中的 `ledger_exp/` 为历史实验代码。*
+7. **事务重试与协议**：验证提交后断连可重试、同 ID 不同参数或工具报冲突、旧会话回放被拒绝、回放附当前待复核。校验 10 个工具的 schema、示例、初始化说明、只读分类、错误和回执约定。
+8. **主体身份**：验证索引展示标识与名称，MCP 和后台改名同步更新目录与库并保留归属，重试返回原回执，两处审计一并提交。同名提示列出其他同名活跃库。恢复旧快照后继续使用当前主体名称。

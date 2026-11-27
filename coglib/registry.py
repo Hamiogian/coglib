@@ -1,15 +1,20 @@
 """Workspace catalog, durable ownership, and transactional takeover requests."""
 
 from collections.abc import Callable, Set
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import re
 import sqlite3
+from threading import Lock
 from uuid import uuid4
 
 from . import errors as codes
-from .contract import PENDING_APPROVAL_MESSAGE, error, validate_tool_args
-from .store import fsync_path, init_library_db, json_text, now, remove_db_files, transaction
+from .contract import DUPLICATE_NAME_WARNING, PENDING_APPROVAL_MESSAGE, error, validate_tool_args
+from .store import (
+    append_audit, fsync_path, init_library_db, json_text, now, record_request, remove_db_files, request_receipt,
+    set_meta, transaction,
+)
 from .tokens import canonical_args_json, validate_non_blank_text
 
 _REGISTRY_SCHEMA = (
@@ -41,7 +46,7 @@ _REGISTRY_SCHEMA = (
     """
     CREATE TABLE IF NOT EXISTS registry_audit(
         seq INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, actor TEXT NOT NULL,
-        action TEXT NOT NULL, details_json TEXT NOT NULL
+        action TEXT NOT NULL, details_json TEXT NOT NULL, tool TEXT
     )
     """,
     """
@@ -55,10 +60,10 @@ _REGISTRY_SCHEMA = (
 )
 
 
-def _audit(db: sqlite3.Connection, actor: str, action: str, **details) -> None:
+def _audit(db: sqlite3.Connection, actor: str, action: str, *, tool: str | None = None, **details) -> None:
     db.execute(
-        "INSERT INTO registry_audit(timestamp, actor, action, details_json) VALUES (?, ?, ?, ?)",
-        (now(), actor, action, json_text(details)),
+        "INSERT INTO registry_audit(timestamp, actor, action, details_json, tool) VALUES (?, ?, ?, ?, ?)",
+        (now(), actor, action, json_text(details), tool),
     )
 
 
@@ -85,6 +90,20 @@ def _bound(library: sqlite3.Row) -> dict:
     return {
         "status": "bound", "library_id": library["library_id"], "library_name": library["library_name"],
     }
+
+
+def _duplicate_name_fields(db: sqlite3.Connection, library_id: str, name: str | None) -> dict:
+    if name is None:
+        return {}
+    ids = [row[0] for row in db.execute(
+        """SELECT library_id FROM libraries
+           WHERE status = 'active' AND library_name = ? AND library_id != ?
+           ORDER BY library_id""",
+        (name, library_id),
+    )]
+    if not ids:
+        return {}
+    return {"duplicate_name_library_ids": ids, "duplicate_name_warning": DUPLICATE_NAME_WARNING}
 
 
 def _pending(library: sqlite3.Row, request_id: str) -> dict:
@@ -129,17 +148,26 @@ class Registry:
         self.db_path = self.root / "registry.db"
         self.libraries_dir = self.root / "libraries"
         self.snapshots_dir = self.root / "snapshots"
+        self._lock = Lock()
         try:
             self.libraries_dir.mkdir(parents=True, exist_ok=True)
             self.snapshots_dir.mkdir(exist_ok=True)
-            with transaction(self.db_path, write=True, create=True) as db:
+            with self._transaction(write=True, create=True) as db:
                 for statement in _REGISTRY_SCHEMA:
                     db.execute(statement)
+                if "tool" not in {row["name"] for row in db.execute("PRAGMA table_info(registry_audit)")}:
+                    db.execute("ALTER TABLE registry_audit ADD COLUMN tool TEXT")
             fsync_path(self.db_path)
             fsync_path(self.root)
             fsync_path(self.workspace)
         except OSError as exc:
             raise error(codes.STORAGE_ERROR, reason=str(exc)) from exc
+
+    @contextmanager
+    def _transaction(self, **options):
+        # Rename changes journal mode, which requires other registry connections to be closed.
+        with self._lock, transaction(self.db_path, **options) as db:
+            yield db
 
     def library_path(self, library_id: str) -> Path:
         if not isinstance(library_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", library_id):
@@ -148,12 +176,12 @@ class Registry:
 
     def reconcile_on_startup(self) -> None:
         """Reconcile disk state before opening the daemon to requests."""
-        with transaction(self.db_path, write=True) as db:
+        with self._transaction(write=True) as db:
             db.execute(
                 "UPDATE bind_requests SET status = 'expired', resolved_at = ? WHERE status = 'pending'",
                 (now(),),
             )
-        with transaction(self.db_path, write=True) as db:
+        with self._transaction(write=True) as db:
             published = set()
             for row in db.execute("SELECT library_id, status FROM libraries").fetchall():
                 library_id = row["library_id"]
@@ -182,7 +210,7 @@ class Registry:
         canonical = canonical_args_json("bind_library", args)
         unpublished_path = None
         try:
-            with transaction(self.db_path, write=True) as db:
+            with self._transaction(write=True) as db:
                 previous = db.execute(
                     "SELECT * FROM create_idempotency WHERE request_id = ?", (request_id,)
                 ).fetchone()
@@ -192,7 +220,9 @@ class Registry:
                     library = _active_library(db, previous["library_id"])
                     if library is None or library["bound_session_id"] != session_id:
                         raise error(codes.SESSION_REBOUND, library_id=previous["library_id"])
-                    receipt = _bound(library)
+                    receipt = _bound(library) | _duplicate_name_fields(
+                        db, library["library_id"], library["library_name"],
+                    )
                     # A creation replay carries the reviews current at replay time.
                     from .engine import LibraryEngine
 
@@ -225,7 +255,7 @@ class Registry:
                         (request_id, session_id, canonical, library_id, name, stamp),
                     )
                 _audit(db, session_id, "create_library", library_id=library_id, library_name=name)
-                receipt = _bound(_require_library(db, library_id))
+                receipt = _bound(_require_library(db, library_id)) | _duplicate_name_fields(db, library_id, name)
         except BaseException:
             if unpublished_path is not None:
                 try:
@@ -233,6 +263,34 @@ class Registry:
                 except OSError as exc:
                     raise error(codes.STORAGE_ERROR, reason=str(exc)) from exc
             raise
+        return receipt
+
+    def rename_library(self, library_id: str, name: str, *, actor: str, request_id: str | None = None) -> dict:
+        """Rename an active library under the caller's exclusive library gate."""
+        tool = "rename_library"
+        args = {"name": name}
+        if request_id is not None:
+            args["request_id"] = request_id
+        validate_tool_args(tool, args)
+        path = self.library_path(library_id)
+        if request_id is not None:
+            with transaction(path) as db:
+                if (receipt := request_receipt(db, tool, args)) is not None:
+                    return receipt
+
+        with self._transaction(write=True, attach=path) as db:
+            previous_name = _require_library(db, library_id)["library_name"]
+            receipt = {
+                "status": "renamed", "library_id": library_id,
+                "previous_name": previous_name, "library_name": name,
+                **_duplicate_name_fields(db, library_id, name),
+            }
+            db.execute("UPDATE libraries SET library_name = ? WHERE library_id = ?", (name, library_id))
+            set_meta(db, "library_name", name)
+            details = {"library_id": library_id, "previous_name": previous_name, "library_name": name}
+            _audit(db, actor, "rename", tool=tool, **details)
+            append_audit(db, actor, tool, "rename", details)
+            record_request(db, tool, args, receipt)
         return receipt
 
     def request_takeover(
@@ -246,7 +304,7 @@ class Registry:
             args["request_id"] = request_id
         validate_tool_args("bind_library", args)
 
-        with transaction(self.db_path, write=True) as db:
+        with self._transaction(write=True) as db:
             previous = _find_request(db, request_id) if request_id is not None else None
             library = _active_library(db, library_id)
             if previous is not None:
@@ -297,7 +355,7 @@ class Registry:
 
     def approve_request(self, request_id: str, is_requester_live_fn: Callable[[str], bool]) -> dict:
         validate_non_blank_text(request_id, "request_id")
-        with transaction(self.db_path, write=True) as db:
+        with self._transaction(write=True) as db:
             request = _require_pending(db, request_id)
             library_id = request["library_id"]
             library = _active_library(db, library_id)
@@ -329,7 +387,7 @@ class Registry:
 
     def deny_request(self, request_id: str) -> dict:
         validate_non_blank_text(request_id, "request_id")
-        with transaction(self.db_path, write=True) as db:
+        with self._transaction(write=True) as db:
             request = _require_pending(db, request_id)
             _resolve_pending(db, "request_id", request_id, "denied")
             _audit(db, "admin", "deny_request", request_id=request_id, library_id=request["library_id"])
@@ -337,11 +395,11 @@ class Registry:
 
     def expire_requests_for_session(self, session_id: str) -> int:
         validate_non_blank_text(session_id, "session_id")
-        with transaction(self.db_path, write=True) as db:
+        with self._transaction(write=True) as db:
             return _resolve_pending(db, "requester_session_id", session_id, "expired")
 
     def force_unbind(self, library_id: str) -> dict:
-        with transaction(self.db_path, write=True) as db:
+        with self._transaction(write=True) as db:
             library = _require_library(db, library_id)
             generation = library["binding_generation"] + 1
             db.execute(
@@ -353,40 +411,41 @@ class Registry:
             return {"library_id": library_id, "binding_status": "unbound", "binding_generation": generation}
 
     def get_binding(self, session_id: str) -> dict | None:
-        with transaction(self.db_path) as db:
+        with self._transaction() as db:
             library = _owned_library(db, session_id)
             return None if library is None else dict(library)
 
     def get_library(self, library_id: str) -> dict:
-        with transaction(self.db_path) as db:
+        with self._transaction() as db:
             return dict(_require_library(db, library_id))
 
     def library_audit(self, library_id: str, limit: int) -> tuple[bool, list[dict]]:
-        with transaction(self.db_path) as db:
+        with self._transaction() as db:
             active = _active_library(db, library_id) is not None
             rows = db.execute(
-                """SELECT seq, timestamp, actor, action, details_json FROM registry_audit
+                """SELECT seq, timestamp, actor, action, details_json, tool FROM registry_audit
                    WHERE json_extract(details_json, '$.library_id') = ?
                    ORDER BY timestamp DESC, seq DESC LIMIT ?""",
                 (library_id, limit),
             )
             return active, [
                 {"seq": row["seq"], "timestamp": row["timestamp"], "actor": row["actor"],
-                 "action": row["action"], "summary": json.loads(row["details_json"]), "source": "registry"}
+                 "action": row["action"], "summary": json.loads(row["details_json"]), "source": "registry",
+                 **({"tool": row["tool"]} if row["tool"] is not None else {})}
                 for row in rows
             ]
 
     def get_request(self, request_id: str) -> dict:
         """Find the target library before the decision transaction checks status."""
         validate_non_blank_text(request_id, "request_id")
-        with transaction(self.db_path) as db:
+        with self._transaction() as db:
             request = _find_request(db, request_id)
             if request is None:
                 raise error(codes.APPROVAL_EXPIRED, request_id=request_id)
             return dict(request)
 
     def assert_binding(self, library_id: str, session_id: str, binding_generation: int) -> None:
-        with transaction(self.db_path) as db:
+        with self._transaction() as db:
             library = _active_library(db, library_id)
             if (
                 library is None or library["bound_session_id"] != session_id
@@ -397,7 +456,7 @@ class Registry:
     def list_libraries(self, query: str | None = None, online_sessions: Set[str] = frozenset()) -> list[dict]:
         if query is not None:
             validate_tool_args("list_libraries", {"query": query})
-        with transaction(self.db_path) as db:
+        with self._transaction() as db:
             rows = db.execute(
                 """SELECT * FROM libraries WHERE status = 'active'
                    ORDER BY created_at, library_id"""
@@ -414,7 +473,7 @@ class Registry:
             ]
 
     def list_pending_requests(self, online_sessions: Set[str] = frozenset()) -> list[dict]:
-        with transaction(self.db_path) as db:
+        with self._transaction() as db:
             rows = db.execute(
                 """SELECT r.*, l.library_name, l.bound_session_id FROM bind_requests r
                    JOIN libraries l USING (library_id)
@@ -432,7 +491,7 @@ class Registry:
             ]
 
     def begin_delete_library(self, library_id: str) -> dict:
-        with transaction(self.db_path, write=True) as db:
+        with self._transaction(write=True) as db:
             row = db.execute("SELECT * FROM libraries WHERE library_id = ?", (library_id,)).fetchone()
             if row is None:
                 raise error(codes.LIBRARY_NOT_FOUND, library_id=library_id)
@@ -451,7 +510,7 @@ class Registry:
         db.execute("DELETE FROM libraries WHERE library_id = ? AND status = 'deleting'", (library_id,))
 
     def finalize_delete_library(self, library_id: str) -> dict:
-        with transaction(self.db_path, write=True) as db:
+        with self._transaction(write=True) as db:
             row = db.execute("SELECT status FROM libraries WHERE library_id = ?", (library_id,)).fetchone()
             if row is not None:
                 if row["status"] != "deleting":

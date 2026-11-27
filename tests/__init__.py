@@ -1,4 +1,4 @@
-"""Shared fixtures for the coglib v1.0.1 acceptance suite."""
+"""Shared fixtures for the coglib v1.1.0 acceptance suite."""
 
 from contextlib import closing
 import json

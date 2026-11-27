@@ -11,8 +11,8 @@ from uuid import uuid4
 
 from . import errors as codes
 from .contract import AUTO_REWRITE_NOTICE, REQUIREMENTS, RETAINED_FIELDS_NOTICE, error, validate_tool_args
-from .store import append_audit, json_text, metadata, now, set_meta, transaction
-from .tokens import canonical_args_json, extract_references, rewrite_references_single_pass, validate_entry_ip, validate_non_blank_text
+from .store import append_audit, json_text, metadata, now, record_request, request_receipt, set_meta, transaction
+from .tokens import extract_references, rewrite_references_single_pass, validate_entry_ip, validate_non_blank_text
 
 _PROSE_FIELDS = tuple(REQUIREMENTS["reference_backpropagation"]["tokenizer"]["fields"])
 _CONTENT_FIELDS = ("belief", "confidence", "explanation", "evidence_chain")
@@ -537,7 +537,11 @@ class LibraryEngine:
         args = {} if expanded_families is None else {"expanded_families": expanded_families}
         validate_tool_args("view_index", args)
         with transaction(self.db_path) as db:
-            return _index(db, expanded_families)
+            identity = metadata(db)
+            return {
+                "library_id": identity["library_id"], "library_name": identity["library_name"],
+                **_index(db, expanded_families),
+            }
 
     def query_family(self, family_ip: str) -> dict:
         validate_tool_args("query_family", {"family_ip": family_ip})
@@ -607,27 +611,13 @@ class LibraryEngine:
     def _mutate(self, tool: str, args: dict, actor: str, apply) -> dict:
         validate_tool_args(tool, args)
         validate_non_blank_text(actor, "actor")
-        request_id = args.get("request_id")
         with transaction(self.db_path, write=True) as db:
-            previous = None
-            if request_id is not None:
-                canonical = canonical_args_json(tool, args)
-                previous = db.execute(
-                    "SELECT * FROM idempotency_records WHERE request_id = ?", (request_id,)
-                ).fetchone()
-                if previous is not None and (previous["tool"] != tool or previous["canonical_args"] != canonical):
-                    raise error(codes.IDEMPOTENCY_CONFLICT, request_id=request_id)
-            if previous is None:
+            receipt = request_receipt(db, tool, args)
+            if receipt is None:
                 receipt, audit = apply(db, args)
                 if audit:
                     append_audit(db, actor, tool, args["action"], receipt)
-                if request_id is not None:
-                    db.execute(
-                        "INSERT INTO idempotency_records VALUES (?, ?, ?, ?, ?)",
-                        (request_id, tool, canonical, json_text(receipt), now()),
-                    )
-            else:
-                receipt = json.loads(previous["base_receipt_json"])
+                record_request(db, tool, args, receipt)
             if reminder := _reviews(db):
                 receipt["pending_reviews_reminder"] = reminder
             return receipt

@@ -2,7 +2,9 @@
 
 from copy import deepcopy
 import re
+import tomllib
 
+from coglib import __version__
 from coglib import contract, errors, tokens
 from tests import CONTRACT, ENTRY, ROOT, IsolatedTestCase
 
@@ -14,7 +16,7 @@ except ImportError:
 
 TOOLS = {
     "coglib_guide", "list_libraries", "bind_library", "view_index", "query_family",
-    "query_entry", "search_entries", "write_entry", "manage_family",
+    "query_entry", "search_entries", "write_entry", "manage_family", "rename_library",
 }
 READONLY = {"coglib_guide", "list_libraries", "view_index", "search_entries"}
 CONTENT_READ = {"query_family", "query_entry"}
@@ -34,10 +36,10 @@ class ContractTests(IsolatedTestCase):
             self.assertTrue(details["reason"])
         self.assertEqual(arguments, before)
 
-    def test_contract_has_nine_tools_and_exact_classification_and_error_envelopes(self):
+    def test_contract_has_ten_tools_and_exact_classification_and_error_envelopes(self):
         self.assertEqual(contract.SERVER_NAME, "coglib")
-        self.assertEqual(contract.SERVER_VERSION, "1.0.1")
-        self.assertEqual(len(CONTRACT["tools"]), 9)
+        self.assertEqual(contract.SERVER_VERSION, "1.1.0")
+        self.assertEqual(len(CONTRACT["tools"]), 10)
         self.assertEqual(set(SCHEMAS), TOOLS)
         self.assertEqual(contract.TOOLS, CONTRACT["tools"])
         self.assertEqual(contract.STRICTLY_READONLY_TOOLS, READONLY)
@@ -55,6 +57,12 @@ class ContractTests(IsolatedTestCase):
                 self.assertTrue(message.strip())
                 self.assertEqual(contract.error(code).to_payload(), {"code": code, "message": message, "details": {}})
 
+    def test_packaged_contract_and_version_agree_with_repository_specs(self):
+        self.assertEqual((ROOT / "coglib" / "contract.json").read_bytes(),
+                         (ROOT / "docs" / "contract.json").read_bytes())
+        self.assertEqual(__version__, contract.SERVER_VERSION)
+        self.assertEqual(tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"], __version__)
+
     def test_initialization_and_guide_match_the_design_verbatim(self):
         design = (ROOT / "docs" / "design.md").read_text(encoding="utf-8")
         instructions = design.split("### 面向 AI 的初始化说明（`initialize_instructions`）", 1)[1]
@@ -63,13 +71,19 @@ class ContractTests(IsolatedTestCase):
         self.assertEqual(CONTRACT["initialize_instructions"], expected)
         self.assertEqual(contract.INITIALIZE_INSTRUCTIONS, expected)
         expected_guide = {
-            "server_name": "coglib", "version": "1.0.1", "initialize_instructions": expected,
+            "server_name": "coglib", "version": "1.1.0", "initialize_instructions": expected,
             "epistemic_example": CONTRACT["epistemic_example"],
         }
         self.assertEqual(contract.build_guide_payload(), expected_guide)
+        for guidance in (
+            "你自己跨会话延续的认知主体", "可能有误的认知判断", "校准置信度",
+            "形成可复用的理解", "设计、研究或工程决策", "规律或反例", "实质性调整既有信念的置信度",
+            "及时用 write_entry", "过程日志和临时任务清单留在认知库之外",
+        ):
+            self.assertIn(guidance, expected)
 
-    def test_all_fifteen_examples_pass_both_argument_validators(self):
-        self.assertEqual(len(CONTRACT["example_tool_calls"]), 15)
+    def test_all_sixteen_examples_pass_both_argument_validators(self):
+        self.assertEqual(len(CONTRACT["example_tool_calls"]), 16)
         self.assertEqual({example["name"] for example in CONTRACT["example_tool_calls"]}, TOOLS)
         if Draft202012Validator is not None:
             for schema in SCHEMAS.values():
@@ -95,6 +109,10 @@ class ContractTests(IsolatedTestCase):
             ("bind_library", {"library_id": "L-1", "name": "new", "reason": "take over"}),
             ("bind_library", {"library_id": " \t\n"}),
             ("bind_library", {"name": "", "request_id": "a"}),
+            ("rename_library", {}),
+            ("rename_library", {"name": " \t\n　"}),
+            ("rename_library", {"name": "新名称", "request_id": "\n "}),
+            ("rename_library", {"name": "新名称", "library_id": "L-1"}),
             ("search_entries", {"query": "\t \n　"}),
             ("list_libraries", {"query": ""}),
             ("view_index", {"expanded_families": list("ABCDEFGHIJKLMNOP")}),
@@ -129,6 +147,13 @@ class ContractTests(IsolatedTestCase):
         self.assert_validation("view_index", {"expanded_families": []}, True)
         self.assert_validation("view_index", {"expanded_families": list("ABCDEFGHIJKLMNO")}, True)
         self.assert_validation("search_entries", {"query": "x", "limit": 50}, True)
+        self.assert_validation("rename_library", {"name": " 主体 🙂 "}, True)
+        self.assertEqual(
+            {key: value for key, value in SCHEMAS["rename_library"]["properties"]["name"].items()
+             if key != "description"},
+            {key: value for key, value in SCHEMAS["bind_library"]["oneOf"][0]["properties"]["name"].items()
+             if key != "description"},
+        )
 
     def test_text_limits_are_unicode_code_points_not_bytes(self):
         create = {"action": "create", "entry_ip": "A-1", **ENTRY}

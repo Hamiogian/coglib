@@ -45,6 +45,7 @@ def _parser() -> argparse.ArgumentParser:
         ("search", "Search entries."),
         ("log", "Show the library's change history."),
         ("snapshot", "Export a consistent SQLite snapshot."),
+        ("rename", "更改认知主体的可读名称，保留同一主体标识与会话归属。"),
         ("admin-write", "Create, update, or delete an entry."),
         ("force-unbind", "Revoke the library's current binding."),
         ("restore", "Restore library contents from a snapshot."),
@@ -61,6 +62,7 @@ def _parser() -> argparse.ArgumentParser:
     search.add_argument("--limit", type=int, default=5)
     commands.choices["log"].add_argument("--limit", type=int, default=50)
     commands.choices["snapshot"].add_argument("--out")
+    commands.choices["rename"].add_argument("new_name")
     write = commands.choices["admin-write"]
     write.add_argument("--action", choices=("create", "update", "delete"), required=True)
     write.add_argument("--entry-ip", required=True)
@@ -149,6 +151,8 @@ def _run(args, workspace: Path):
         return stop_daemon(workspace)
     if command == "requests" and (args.request_id is None) != (args.decision is None):
         raise contract.error(errors.INVALID_ARGUMENT, reason="supply --request-id and --decision together")
+    if command == "rename":
+        contract.validate_tool_args("rename_library", {"name": args.new_name})
     _confirm(args)
 
     socket_path = ensure_daemon_running(workspace, admin=True)
@@ -168,6 +172,8 @@ def _run(args, workspace: Path):
         params["limit"] = args.limit
     elif command == "snapshot" and args.out is not None:
         params["path"] = _absolute_path(args.out)
+    elif command == "rename":
+        params["name"] = args.new_name
     elif command == "restore":
         params["snapshot_path"] = _absolute_path(args.snapshot_path)
     elif command == "admin-write":
@@ -199,6 +205,13 @@ def _print_result(command: str, result) -> None:
         print("\n\n".join(map(_request_summary, result["requests"])) or "No pending takeover requests.")
     elif command == "snapshot":
         print(_sanitize_terminal_text(f'Snapshot saved to {result["snapshot_path"]}'))
+    elif command == "rename":
+        previous = result["previous_name"] or "未命名"
+        print(_sanitize_terminal_text(f'{result["library_id"]}  {previous} -> {result["library_name"]}'))
+        if "duplicate_name_library_ids" in result:
+            ids = "、".join(result["duplicate_name_library_ids"])
+            print(_sanitize_terminal_text(f'警告  {result["duplicate_name_warning"]} 同名库 ID 为 {ids}。'),
+                  file=sys.stderr)
     elif command == "stop-daemon":
         print("Daemon stopped." if result["status"] == "stopped" else "Daemon is already stopped.")
     else:
