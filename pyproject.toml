@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "coglib"
+version = "1.0.1"
+description = "Cognitive Library (coglib) — persistent MCP epistemic belief ledger for continuous LLM subagents"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+coglib-mcp = "coglib.mcp_stdio:main"
+coglib-admin = "coglib.admin_cli:main"
+
+[tool.setuptools.packages.find]
+include = ["coglib*"]
+
+[tool.setuptools.package-data]
+coglib = ["contract.json", "bin/*"]

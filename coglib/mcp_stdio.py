@@ -1,0 +1,202 @@
+"""MCP JSON-RPC over stdio, with a persistent backend session per frontend."""
+
+import argparse
+import json
+import os
+from queue import SimpleQueue
+import sys
+from threading import Event, Thread
+
+from . import contract, errors
+from .daemon import DaemonClient, canonical_workspace, ensure_daemon_running
+
+_PROTOCOL_VERSION = "2025-11-25"
+_SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", _PROTOCOL_VERSION)
+
+
+class _BadFrame(ValueError):
+    pass
+
+
+def _read_frame(stream):
+    line = stream.readline()
+    if not line:
+        return None
+    first_header = line.partition(b":")[0].strip().lower()
+    if first_header not in (b"content-length", b"content-type"):
+        return False, line
+
+    content_length = None
+    while line not in (b"\r\n", b"\n"):
+        name, separator, value = line.partition(b":")
+        if not separator:
+            raise _BadFrame
+        if name.strip().lower() == b"content-length":
+            value = value.strip()
+            if content_length is not None or not value.isdigit():
+                raise _BadFrame
+            try:
+                content_length = int(value)
+                if content_length > sys.maxsize:
+                    raise _BadFrame
+            except ValueError as exc:
+                raise _BadFrame from exc
+        line = stream.readline()
+    if content_length is None:
+        raise _BadFrame
+    body = stream.read(content_length)
+    if len(body) != content_length:
+        raise _BadFrame
+    return True, body
+
+
+def _write_frame(stream, response: dict, framed: bool) -> None:
+    body = json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace")
+    if framed:
+        stream.write(f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body)
+    else:
+        stream.write(body + b"\n")
+    stream.flush()
+
+
+def _rpc_error(code: int, message: str, request_id=None) -> dict:
+    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+
+
+def _tool_result(result: dict, is_error: bool = False) -> dict:
+    return {
+        "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+        "structuredContent": result,
+        "isError": is_error,
+    }
+
+
+class _Frontend:
+    def __init__(self, workspace):
+        self.workspace = workspace
+        self.client = None
+        self.input_closed = Event()
+
+    def close(self):
+        if self.client is not None:
+            self.client.close()
+            self.client = None
+
+    def disconnect(self):
+        self.input_closed.set()
+        client = self.client
+        if client is not None:
+            client.interrupt()
+
+    def _call_tool(self, params: dict) -> dict:
+        name, args = params.get("name"), params.get("arguments", {})
+        try:
+            contract.validate_tool_args(name, args)
+            if name == "coglib_guide":
+                result = contract.build_guide_payload()
+            else:
+                if self.input_closed.is_set():
+                    raise contract.error(errors.STORAGE_ERROR, reason="MCP stdin closed")
+                if self.client is None:
+                    self.client = DaemonClient(ensure_daemon_running(self.workspace))
+                    if self.input_closed.is_set():
+                        self.client.interrupt()
+                result = self.client.call_tool(name, args)
+            return _tool_result(result)
+        except errors.CoglibError as exc:
+            if self.client is not None and self.client.session_id is None:
+                self.close()
+            return _tool_result(exc.to_payload(), is_error=True)
+
+    def handle(self, message) -> dict | None:
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+            return _rpc_error(-32600, "Invalid Request")
+        request_id = message.get("id")
+        method = message.get("method")
+        if not isinstance(method, str) or type(request_id) not in (str, int, type(None)):
+            return _rpc_error(-32600, "Invalid Request")
+        if "id" not in message or method in ("notifications/initialized", "notifications/cancelled"):
+            return None
+        params = message.get("params", {})
+        if not isinstance(params, dict):
+            if method == "tools/call":
+                result = _tool_result(contract.error(errors.INVALID_ARGUMENT, field="params").to_payload(), True)
+                return {"jsonrpc": "2.0", "id": request_id, "result": result}
+            return _rpc_error(-32602, "Invalid params", request_id)
+
+        if method == "initialize":
+            version = params.get("protocolVersion")
+            result = {
+                "protocolVersion": version if version in _SUPPORTED_VERSIONS else _PROTOCOL_VERSION,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": contract.SERVER_NAME, "version": contract.SERVER_VERSION},
+                "instructions": contract.INITIALIZE_INSTRUCTIONS,
+            }
+        elif method == "ping":
+            result = {}
+        elif method == "tools/list":
+            result = {"tools": [
+                {
+                    "name": tool["name"], "description": tool["description"], "inputSchema": tool["inputSchema"],
+                    **({"annotations": {"readOnlyHint": True}}
+                       if tool["name"] in contract.STRICTLY_READONLY_TOOLS else {}),
+                }
+                for tool in contract.TOOLS
+            ]}
+        elif method == "tools/call":
+            result = self._call_tool(params)
+        else:
+            return _rpc_error(-32601, "Method not found", request_id)
+        return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+
+def _reject_constant(value):
+    raise ValueError(f"invalid JSON constant {value}")
+
+
+def _read_input(fd, frames, frontend):
+    try:
+        with os.fdopen(fd, "rb") as source:
+            while (frame := _read_frame(source)) is not None:
+                frames.put(frame)
+    except _BadFrame:
+        frames.put((True, None))
+    finally:
+        frontend.disconnect()
+        frames.put(None)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Serve coglib MCP over stdio.")
+    parser.add_argument("--workspace", default=os.environ.get("COGLIB_WORKSPACE", os.getcwd()))
+    args = parser.parse_args(argv)
+    destination = sys.stdout.buffer
+    frontend = _Frontend(canonical_workspace(args.workspace))
+    frames = SimpleQueue()
+    # Own a separate stream so interpreter shutdown cannot contend with a blocked stdin reader.
+    Thread(target=_read_input, args=(os.dup(sys.stdin.fileno()), frames, frontend), daemon=True).start()
+    try:
+        while (frame := frames.get()) is not None:
+            framed, body = frame
+            if body is None:
+                _write_frame(destination, _rpc_error(-32700, "Parse error"), framed=True)
+                break
+            if not framed and not body.strip():
+                continue
+            try:
+                message = json.loads(body.decode("utf-8"), parse_constant=_reject_constant)
+            except (ValueError, RecursionError):
+                response = _rpc_error(-32700, "Parse error")
+            else:
+                response = frontend.handle(message)
+            if response is not None:
+                _write_frame(destination, response, framed)
+    except BrokenPipeError:
+        return 0
+    finally:
+        frontend.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

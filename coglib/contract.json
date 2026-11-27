@@ -1,0 +1,1095 @@
+{
+  "document_type": "MCP tool contract",
+  "status": "confirmed",
+  "version": "1.0.1",
+  "server_name": "coglib",
+  "design_document": "design.md",
+  "initialize_instructions": "认知图书馆 coglib（Cognitive Library）为你跨会话保存和演化认识。每个认知库代表一个连续的 Agent 认知主体，在任一时刻最多归属一个会话。会话离线后，归属仍然保留。\n\n一、如何开始与接续主体\n\n调用 bind_library 时省略 library_id，可新建认知库并立即绑定，可附便于识别的 name。用 list_libraries 查看已有认知库的 library_id、library_name 与绑定状态。接续已有库时传入 library_id，可附 reason 说明缘由。不同会话接续已有认知库时立即收到 pending_approval，即使原会话已离线也由用户在 WSL 运行 coglib-admin requests 审批。批准后原会话失去访问权，新会话可继续使用原有认识。每个会话最多绑定一个库，绑定后使用库内工具无需再传 library_id。同一会话重申已有绑定可确认归属。\n\n二、三层自然认知提取与矛盾处理\n\n认知库按「族 → 条目」两级组织，对应由浅入深的认知访问。\n\n1. 族主题（family_ip、topic_description、entry_count）给出检索线索与体量概览，始终在索引中可见。\n2. 信条与置信度（belief、confidence）在族展开时完整呈现。信条是你想到主题时立刻会相信的信念，可以是想法、命题、观点、理解或假说，表达自身完整语义即可，上限 1000 Unicode 码点。置信度用「高、中、低」表达主观把握。\n3. 解说与证据链（explanation、evidence_chain）在 query_entry 深读时呈现。解说记录注意到信条并稍微深入思考时浮现的认知，上限 6000 Unicode 码点。证据链记录支撑信条、解说与置信度的依据，可追溯时留索引，难以追溯时保存必要内容，上限 4000 Unicode 码点。\n\n矛盾代表相关认知尚未理清，允许暂存相互竞争的信念，留出后续取证和思考的空间。\n\n三、索引、排序与全库搜索\n\nview_index 按最近使用顺序排列全部族，默认展开前 15 族，在顶层列出全库待复核摘要。query_family 和 query_entry 会更新所读族的使用顺序，以便下一次从近期关注处开始。实际变更也更新直接涉及存活族的使用顺序。用 search_entries 跨折叠族搜索 6 个字段（含 topic_description），再按需用 query_entry 深读。索引、指南、目录、绑定、搜索与 ack_review 保持原排序。\n\n四、形式为认知流变服务\n\n每个族最多容纳 10 条存活记录。创建条目时，自选族内可用的 1..999999999 整数编号，例如 METHOD-2。用 manage_family 改名、搬迁、拆分或合并族，活 @IP 随对象地址同步更新，保持原先认识之间的依赖关系。确有他条引用被自动改写时，回执会指出改写位置。迁移默认沿用原编号，遇到冲突可按回执另选编号。\n\n五、@IP 反向传播与两级待复核\n\n在 belief、explanation、evidence_chain 中用 @条目IP 建立对其他存活认识的依赖。上游发生实际变更时，直接下游收到提醒，便于你核对认识是否仍协调。提交文本时确保 @IP 指向其他存活条目。只要库中仍有待复核，修改回执会持续提醒，方便分步处理。\n\n- 灰色警戒（updated）表示上游仍存活且内容已改。实际修订下游会清除其现有灰色警戒，提交相同内容则保留警戒及原版本和使用顺序。若核对后原认识依然成立，用 write_entry(action=\"ack_review\", entry_ip=...) 清除全部灰色警戒，也可附 target_ip 指定一条。至少需要有一条相应的灰色警戒。\n- 黑色断链（deleted）表示上游已删除，原 IP 暂时锁定。用 write_entry(action=\"update\") 从保存的正文字段中清理死引用，或删除该下游条目。最后一处断链清除后，地址立即恢复可用。你也可以先修订其他字段，回执会继续提醒。ack_review 保留黑色断链，指定黑色目标会报错。\n- 实际修改 belief 并省略深层字段时，回执会提示哪些深层字段仍保留，便于你核对原有解说与证据链。\n\n文本参数须含非空白内容。查看操作回执确认保存结果，需要安全重试写操作时沿用同一 request_id 和相同参数。",
+  "confirmed_requirements": {
+    "deployment": {
+      "mode": "persistent local Unix Domain Socket daemon with a kernel flock singleton and independent SQLite databases",
+      "client_entry": "coglib-mcp",
+      "client_transport": "universal standard stdio MCP frontend; on-demand autostart; optional WSL systemd --user startup and future local HTTP extension on the same daemon",
+      "workspace_identity": "coglib-mcp, coglib-admin and systemd --user resolve the workspace root to the same canonical realpath before computing workspace_hash",
+      "backend_dir": ".coglib/",
+      "storage_layout": {
+        "registry": ".coglib/registry.db",
+        "libraries": ".coglib/libraries/<library_id>.db",
+        "snapshots": ".coglib/snapshots/",
+        "runtime_pointer": ".coglib/runtime.json",
+        "native_runtime_dir": "$XDG_RUNTIME_DIR/coglib/<workspace_hash>/",
+        "native_runtime_fallback": "/tmp/coglib-<uid>/<workspace_hash>/",
+        "runtime_files": [
+          "daemon.sock",
+          "daemon.lock",
+          "startup.lock"
+        ]
+      },
+      "startup": "probe the socket, take startup.lock and recheck before autostart; only the holder of daemon.lock may unlink or replace daemon.sock (0600); a setsid-detached child closes all inherited MCP stdin/stdout/stderr pipe FDs and redirects standard FDs to /dev/null or a log",
+      "sqlite_storage": "prefer Linux-native storage for .coglib/; only one owning WSL distro and one daemon may access live databases, including on /mnt/c (DrvFS). Set PRAGMA synchronous=FULL on all writer connections. Probe actual WAL activation and shared memory on open; if unsupported, recover and safely switch to journal_mode=DELETE under exclusive startup access before serving",
+      "library_lifecycle": {
+        "create": "durably initialize the isolated database and its directory entry first; only then publish the library, session binding, audit and optional creation idempotency record in one registry.db transaction",
+        "delete": "under the library gate take the pre-write backup, pause and drain library calls, and commit a deleting tombstone plus audit in registry.db before closing connections and unlinking the database, WAL and SHM files; persist directory changes before finalizing deletion and retain audit",
+        "startup_reconciliation": "while holding daemon.lock, remove all unpublished orphan files, including partially initialized files, and finish deleting tombstones before serving; expose only published libraries"
+      },
+      "admin_cli": {
+        "command": "coglib-admin",
+        "visibility": "available to users in WSL; defaults to the current workspace and accepts --workspace",
+        "readonly_default": "list, inspect, entry, search, log and snapshot leave live data, revision and MRU unchanged; snapshot exports a backup artifact",
+        "approval": "requests processes yes/no approval of rebinds independently and displays requesting session, target library, incumbent liveness, request time and reason",
+        "write_safeguards": "explicit write subcommand and interactive confirmation (type full library_id on delete-library), automatic pre-write snapshot and audit",
+        "backup": "manual snapshots and pre-write backups use the SQLite online backup API. Backup and mutation run in the same per-library gate; abort the mutation if backup fails",
+        "restore": "pause and drain live access inside the library gate. Use the SQLite backup API to stage the chosen snapshot, retain current audit and idempotency records, and commit restore audit and current content_generation plus one to the staged database. Restore through the SQLite backup API before reopening access; leave open SQLite database and WAL files under SQLite management"
+      }
+    },
+    "agent_continuity": {
+      "principle": "one library is one continuous cognitive Agent entity, with at most one owner session per library and at most one library per session",
+      "library_discovery": "list_libraries returns library_id, library_name, creation time, binding_status (bound or unbound), and session_liveness (online or offline for a bound owner, null for an unbound library); optional query matches library_id or library_name",
+      "new_library": "omit library_id in bind_library to create and immediately bind a new library; optional name and request_id; subsequent bound tools resolve library_id from the session",
+      "existing_library_rebind": "bind_library with library_id accepts optional reason and request_id. Same-session same-library binding returns bound idempotently. An already-bound session that attempts to create another library or bind a different library gets SESSION_ALREADY_BOUND",
+      "persistent_binding": "registry.db persists bound_session_id and monotonic binding_generation across old-session EOF and daemon restarts. Session liveness is separate daemon runtime/display state. Any different session requires user approval to take over even if the prior owner is offline; explicitly force-unbound libraries also require approval",
+      "pending_approval": "return pending_approval asynchronously with request_id and target library. Deduplicate active requests from the same session for the same library and return the original ID. When an unbound session creates a library or applies for a different target, cancel its prior pending request in the registry transaction that publishes the new library or records the new request",
+      "approval_outcomes": "no preserves ownership and rechecking that request returns BIND_APPROVAL_DENIED. Pending requests expire on requester EOF, daemon restart, supersession or generation mismatch (APPROVAL_EXPIRED). Recheck by returned request_id, use a fresh ID or omit it to submit again",
+      "serialization": "one daemon gate per library serializes all library tool calls, approvals, force-unbind and admin mutations including restore. For bound calls, compare the captured bound_session_id and binding_generation with current ownership inside the gate and recheck before a session write commits. Enforce one library per bound session in the registry transaction",
+      "approval_commit": "inside the gate verify the request is pending, requester remains live and unbound, and recorded binding_generation still matches; coordinate with requester disconnect and other binds. On yes atomically switch bound_session_id and increment binding_generation, also increment it on force-unbind. Finish or reject in-flight old-session calls before reporting approval success. Revoked access and replay get SESSION_REBOUND"
+    },
+    "capacity_per_family": 10,
+    "entry_numbering": {
+      "minimum": 1,
+      "maximum": 999999999,
+      "entry_ip_pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+      "rule": "AI chooses an available integer entry number on create via entry_ip. Validate the whole address, uniqueness, black locks, and family capacity. target_entry_number and entry_number_map values use the same range as JSON integers"
+    },
+    "max_expanded_families": 15,
+    "belief_max_characters": 1000,
+    "explanation_max_characters": 6000,
+    "evidence_chain_max_characters": 4000,
+    "confidence_values": [
+      "高",
+      "中",
+      "低"
+    ],
+    "character_unit": "Unicode code point",
+    "default_expansion": "all families uniformly ordered by last_used_seq descending (tie-broken by family_ip ascending); top 15 expanded, remainder folded with family_ip, topic_description, and entry_count",
+    "text_inputs": "required and supplied text must contain at least one non-whitespace character; create requires all four content fields",
+    "search_fields": [
+      "entry_ip",
+      "family_ip",
+      "topic_description",
+      "belief",
+      "explanation",
+      "evidence_chain"
+    ],
+    "search_behavior": {
+      "default_mode": "literal",
+      "optional_mode": "all_terms",
+      "page_default": 5,
+      "page_maximum": 50,
+      "cursor": {
+        "format": "opaque",
+        "binding": [
+          "library_id",
+          "normalized_query",
+          "content_generation"
+        ],
+        "normalized_query": "effective mode, query, exact filters and page size; normalize ASCII letter case, preserve literal whitespace, and represent all_terms as a deduplicated set of whitespace-delimited terms",
+        "transaction": "read content_generation, validate the cursor and fetch the ordered page (family_ip, entry_number) inside one SQLite read transaction; a binding mismatch returns STALE_CURSOR",
+        "generation": "advance monotonically in the same commit as every search-visible change, including result confidence, auto-rewritten @IP in manage_family, and coglib-admin restore; preserve the generation for isolated MRU and review changes"
+      },
+      "payload": "complete belief and confidence, matching fields (including topic_description), and labelled fragments; query_entry for full explanation and evidence_chain"
+    },
+    "reference_backpropagation": {
+      "address_reuse_principle": "family and entry addresses may be reused once all black-IP broken links to them are cleared",
+      "strict_validation": "scan only submitted prose fields for create and update; reject nonexistent targets (including black IPs and out-of-range matched targets) with REFERENCE_NOT_FOUND and self-references with SELF_REFERENCE; omitted fields retain their saved values",
+      "partial_update_with_black_link": "updating other fields while a black link remains in an omitted field is allowed; the black pending_review stays unresolved and keeps reminding on every modification",
+      "triggers": [
+        "entry update with actual content change -> grey alert (updated)",
+        "entry delete or cascade family delete -> black broken link (deleted)"
+      ],
+      "depth": 1,
+      "scope": "all direct reference locations, one row per downstream entry_ip, upstream target_ip and field; a co-deleted downstream gets review_level null in the receipt and creates no review or black lock",
+      "two_tier_pending_review": {
+        "object_key": [
+          "downstream_object_id",
+          "upstream_object_id"
+        ],
+        "address_resolution": "resolve current addresses of live objects on read; pin a deleted upstream's last IP as target_ip. Repeated changes refresh the same pair and deletion upgrades it from grey to black",
+        "grey_updated": "live upstream actually changed; no address lock. A valid content-changing update clears the downstream's pre-existing grey alerts. An identical update clears zero grey alerts and leaves revision and MRU unchanged",
+        "black_deleted": "deleted upstream left a dead reference in a surviving downstream. Clear that downstream review only when all occurrences of the dead token are gone from its saved prose fields or the downstream is deleted; release the black lock in the same transaction when the last surviving downstream is cleared or deleted",
+        "ack_review": "entry_ip, optional target_ip and optional request_id. Omit target_ip to clear all grey alerts while retaining black links, or return REVIEW_NOT_FOUND if there are no grey alerts. A targeted grey review clears only that pair; a black target returns CANNOT_ACK_BLACK_LINK and a missing review returns REVIEW_NOT_FOUND. Preserve content, revision, MRU and downstream reviews",
+        "display": "view_index includes pending_reviews at the top level; query_family and query_entry show scoped details; every successful write_entry or manage_family receipt includes pending_reviews_reminder when unresolved reviews remain, including no-ops and replays"
+      },
+      "protocol_cognition_requirement": "initialize_instructions is verbatim with the design; initialize_instructions, coglib_guide, tool descriptions and errors/receipts explain both the procedure and its purpose",
+      "tokenizer": {
+        "pattern": "(?<![A-Za-z0-9_])@([A-Z]+-[1-9][0-9]*)(?![A-Za-z0-9_-])",
+        "fields": [
+          "belief",
+          "explanation",
+          "evidence_chain"
+        ],
+        "uses": [
+          "validation",
+          "reference counting",
+          "affected_references",
+          "single-pass original-span rewriting"
+        ]
+      }
+    },
+    "writing_and_family_rules": {
+      "belief_only_update_hint": "when update modifies belief while omitting explanation or evidence_chain, receipt includes gentle retained_fields reminder",
+      "family_relocation_numbering": "rename retains original entry numbers. split and merge accept entry_number_map, move_entry accepts target_entry_number; omitted destinations use the original entry numbers, subject to complete preflight",
+      "silent_live_reference_rewrite": "rename/move_entry/split/merge replace live references once over original matching spans using the complete object/address map; preserve dead references. Rewrites trigger no downstream reviews or revision/MRU bump for entries merely rewritten. Report auto_rewritten_references only when other entries' references actually changed",
+      "split_empty_source": "retains empty source family (entry_count=0)",
+      "ai_history_tool": "9-tool surface; full change history available to users via coglib-admin log",
+      "relocation_preflight": {
+        "invalid_operation": "reject self-rename, self-merge and entry_number_map keys outside the moved set (split entry_ips or all live source entries for merge) with INVALID_RELOCATION",
+        "destination_conflicts": "validate the complete destination map before writing; RELOCATION_CONFLICT reports all batch_duplicate, occupied and black_locked conflicts, including multiple reasons for the same destination",
+        "family_black_lock": "create/rename/split to a new family reject any NEW-* black IP; create returns BLACK_IP_LOCKED, relocation returns RELOCATION_CONFLICT",
+        "entry_black_lock": "move_entry/merge into an existing family check only exact TARGET-N black IPs in the planned destinations"
+      },
+      "rewrite_length_preflight": {
+        "limits_in_unicode_code_points": {
+          "belief": 1000,
+          "explanation": 6000,
+          "evidence_chain": 4000
+        },
+        "failure": "measure all rewritten fields before committing; atomically reject the entire operation with REWRITE_EXCEEDS_LIMIT if any field exceeds its limit; report original entry_ip, field and resulting_length for each violation"
+      }
+    },
+    "epistemology": {
+      "belief": "the belief immediately held when thinking of a topic; complete in the meaning it intends to express",
+      "explanation": "cognition recalled when attending to the belief and thinking a little more deeply",
+      "evidence_chain": "grounds supporting the belief, explanation, and confidence; index when traceable, necessary content otherwise",
+      "deep_thought": "explanation and evidence_chain together hold deeper reflection loaded on demand via query_entry",
+      "contradictions": "unresolved cognitive tension to think through and clarify; temporary coexistence allowed to keep maintenance manageable"
+    },
+    "transactional_idempotency": {
+      "scope": "one namespace per library across write_entry and manage_family; independent registry.db namespace for bind_library creation",
+      "canonical_comparison": "compare tool name and canonical arguments with request_id removed, recursively ordered object keys, and original values and array order retained; mismatches return IDEMPOTENCY_CONFLICT",
+      "transaction": "persist the idempotency record and base receipt in the same SQLite transaction as mutation and audit; creation uses its publication transaction in registry.db",
+      "replay": "recheck session binding and binding_generation inside the gate; revoked sessions get SESSION_REBOUND. Replay the stored base receipt without mutating content, audit, revision or MRU, and attach a fresh pending_reviews_reminder when current reviews remain"
+    }
+  },
+  "unbound_tools": [
+    "coglib_guide",
+    "list_libraries",
+    "bind_library"
+  ],
+  "bound_tools": [
+    "view_index",
+    "query_family",
+    "query_entry",
+    "search_entries",
+    "write_entry",
+    "manage_family"
+  ],
+  "strictly_readonly_tools": [
+    "coglib_guide",
+    "list_libraries",
+    "view_index",
+    "search_entries"
+  ],
+  "content_read_tools": [
+    "query_family",
+    "query_entry"
+  ],
+  "tools": [
+    {
+      "name": "coglib_guide",
+      "description": "读取认知库的完整认知与操作指南：说明三层认知提取（族主题、信条、解说与证据链）、主体绑定与换绑审批流程、自选编号与族流变整理、以及 @IP 认知更新反向传播与灰色警戒/黑色断链两级待复核的机制与意义。免绑定且不改变使用顺序。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "list_libraries",
+      "description": "查看认知库目录，取得 library_id、library_name、创建时间、绑定状态和会话在线状态，便于接续正确的认知主体。免绑定，目录查询保持认知内容与使用顺序。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "可选关键词，按 library_id 或 library_name 字面筛选。"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "bind_library",
+      "description": "绑定一个连续的 Agent 认知主体。省略 library_id 可立即新建认知库并绑定，可附 name。传入已有 library_id 时，若当前会话已绑定该库则返回原绑定；其他会话接续须由用户经 coglib-admin requests 审批，即使原会话已离线也先返回 pending_approval。每个会话至多绑定一个库，后续库内工具免传 library_id。",
+      "inputSchema": {
+        "type": "object",
+        "oneOf": [
+          {
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "新建认知库时可选，设置便于识别的 library_name。"
+              },
+              "request_id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "新建时用于持久幂等重试；接续时用于标识申请并查询其结果。"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "library_id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "接续已有认知库时必填，取自 list_libraries。"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "接续已有认知库时可选，向用户说明换绑缘由。"
+              },
+              "request_id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "新建时用于持久幂等重试；接续时用于标识申请并查询其结果。"
+              }
+            },
+            "required": [
+              "library_id"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "view_index",
+      "description": "查看当前绑定认知库的默认记忆索引：全部族按最近使用顺序统一排列（平局按 IP 字母序），自动展开前 15 族的条目地址、完整信条与置信度，其余族折叠展示 IP、主题与 entry_count；顶层列出全库尚未解决的两级待复核清单（灰色警戒 updated 与黑色断链 deleted），防止跨会话遗漏反向传播信号。可传 expanded_families 覆盖本次展开列表；查看索引保持原有使用顺序。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "expanded_families": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "精确族 IP，由大写英文字母组成，例如 METHOD。",
+              "pattern": "^[A-Z]+$",
+              "minLength": 1,
+              "not": {
+                "pattern": "[^A-Z]"
+              }
+            },
+            "maxItems": 15,
+            "uniqueItems": true,
+            "description": "可选的本次展开族 IP 有序列表，最多 15 个。省略时展开最近使用的前 15 族；空数组表示本次全部折叠。"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "query_family",
+      "description": "按精确族 IP 读取单个族的主题、entry_count、全部存活条目的地址/完整信条/置信度（最多 10 条）以及该族关联的待复核明细。成功读取更新该族的最近使用顺序，不推进内容版本号。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "family_ip": {
+            "type": "string",
+            "description": "精确族 IP，由大写英文字母组成，例如 METHOD。",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          }
+        },
+        "required": [
+          "family_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "query_entry",
+      "description": "按精确条目 IP 深读一条认识的完整四字段（信条、置信度、解说、证据链）、所属族、引用关系及该条的待复核明细（灰色警戒/黑色断链）。成功读取更新所属族的最近使用顺序，不推进内容版本号。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entry_ip": {
+            "type": "string",
+            "description": "精确条目地址，例如 METHOD-1。",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          }
+        },
+        "required": [
+          "entry_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_entries",
+      "description": "在当前绑定认知库全库（含折叠族）的条目地址、族地址、族主题（topic_description）、信条、解说和证据链 6 个字段中执行字面搜索。默认整串字面匹配（英文忽略大小写），可选 all_terms 多词 AND 匹配。返回完整信条、置信度、地址、命中字段（含 topic_description）及标注来源字段的片段；深读全文请调用 query_entry。搜索保持原有使用顺序。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "非空字面查询串。literal 模式按整串子串匹配；all_terms 模式要求空白分隔的各词全部命中（可跨字段）。",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "literal",
+              "all_terms"
+            ],
+            "default": "literal",
+            "description": "字面匹配模式：literal（默认）或 all_terms。",
+            "minLength": 1
+          },
+          "family_ip": {
+            "type": "string",
+            "description": "可选的精确族 IP 过滤条件。",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "entry_ip": {
+            "type": "string",
+            "description": "可选的精确条目地址过滤条件。",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "cursor": {
+            "type": "string",
+            "description": "上一页的不透明游标，绑定 library_id、normalized_query 与 content_generation。绑定不符时返回 STALE_CURSOR，请从第一页重查。",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 5,
+            "description": "每页返回条数，默认 5，上限 50。"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "write_entry",
+      "description": "创建、修订、删除认识条目，或复核灰色警戒。create 由你自选可用的 entry_ip 并提交四个内容字段。update 的实际内容变更清除该条原有灰色警戒，内容相同时保持待复核、版本与使用顺序。黑色断链须清理保存的正文死引用或删除下游条目。ack_review 省略 target_ip 时清除全部灰色警戒并保留黑色断链；定向确认黑色断链时返回 CANNOT_ACK_BLACK_LINK。上游条目的实际修改与删除通过 affected_references 和持久待复核提醒直接下游，帮助你核对关联认识。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "create",
+              "update",
+              "delete",
+              "ack_review"
+            ],
+            "minLength": 1
+          },
+          "entry_ip": {
+            "type": "string",
+            "description": "精确条目地址，例如 METHOD-2，编号为 1..999999999。create 时自选族内可用地址。",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "target_ip": {
+            "type": "string",
+            "description": "仅用于 ack_review。提供时仅解除指定灰色警戒，若目标为黑色断链则报错。省略时解除全部灰色警戒，若没有灰色警戒则报错。",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "belief": {
+            "type": "string",
+            "description": "想到这个主题时立刻会相信的信念——可以是想法、命题、观点、理解或假说，表达自身完整语义即可。族展开时完整显示，上限 1000 字符。",
+            "minLength": 1,
+            "maxLength": 1000,
+            "pattern": "\\S"
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "高",
+              "中",
+              "低"
+            ],
+            "description": "对这条信念可靠性的主观把握：高、中、低。",
+            "minLength": 1
+          },
+          "explanation": {
+            "type": "string",
+            "description": "注意到这条信念、稍微深入想一想时会浮现的认知（更具体的理解、背景、关联、逻辑、动机或推演）。与证据链共同承载深层思考，按条目 IP 深读时呈现，上限 6000 字符。",
+            "maxLength": 6000,
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "evidence_chain": {
+            "type": "string",
+            "description": "与解说共同承载深层思考，记录支撑信条、解说和置信度的依据（公开证据、社区共识、权威信息或可靠逻辑分析）。可追溯时留索引，难以追溯时保存必要内容，按条目 IP 深读时呈现，上限 4000 字符。",
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "request_id": {
+            "type": "string",
+            "description": "可选持久幂等标识。同一认知库内，同一标识仅重试同一工具的相同参数。",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "action",
+          "entry_ip"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "const": "create"
+              },
+              "entry_ip": {},
+              "belief": {},
+              "confidence": {},
+              "explanation": {},
+              "evidence_chain": {},
+              "request_id": {}
+            },
+            "required": [
+              "action",
+              "entry_ip",
+              "belief",
+              "confidence",
+              "explanation",
+              "evidence_chain"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "update"
+              },
+              "entry_ip": {},
+              "belief": {},
+              "confidence": {},
+              "explanation": {},
+              "evidence_chain": {},
+              "request_id": {}
+            },
+            "required": [
+              "action",
+              "entry_ip"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "belief"
+                ]
+              },
+              {
+                "required": [
+                  "confidence"
+                ]
+              },
+              {
+                "required": [
+                  "explanation"
+                ]
+              },
+              {
+                "required": [
+                  "evidence_chain"
+                ]
+              }
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "delete"
+              },
+              "entry_ip": {},
+              "request_id": {}
+            },
+            "required": [
+              "action",
+              "entry_ip"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "ack_review"
+              },
+              "entry_ip": {},
+              "target_ip": {},
+              "request_id": {}
+            },
+            "required": [
+              "action",
+              "entry_ip"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "manage_family",
+      "description": "组织知识族，支持 create、update_topic、rename、delete、move_entry、split、merge。迁移先校验完整目的地、黑锁、容量以及自动改写后的正文字段长度，以保持引用关系和字段上限。纯地址整理同步改写活 @IP，确有他条引用变更时在回执中列出。拆分保留源族，删除非空族需 cascade=true；级联删除时，只为存活下游留下黑色断链。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "create",
+              "update_topic",
+              "rename",
+              "delete",
+              "move_entry",
+              "split",
+              "merge"
+            ],
+            "minLength": 1
+          },
+          "family_ip": {
+            "type": "string",
+            "description": "精确族 IP，由大写英文字母组成，例如 METHOD。",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "new_family_ip": {
+            "type": "string",
+            "description": "改名或拆分时的新族 IP，由大写英文字母组成。",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "target_family_ip": {
+            "type": "string",
+            "description": "移动条目或合并时的目标族 IP，由大写英文字母组成。",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "topic_description": {
+            "type": "string",
+            "description": "概括本族认识共同关联的主题与适用情境，始终在索引中展示并纳入全库字面搜索。",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "entry_ip": {
+            "type": "string",
+            "description": "移动条目时的精确源条目地址，例如 METHOD-1。",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "target_entry_number": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "仅用于 move_entry。指定迁入 target_family_ip 后的整数编号 1..999999999。省略时沿用原编号参加冲突预检。",
+            "maximum": 999999999
+          },
+          "entry_ips": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "精确条目地址，例如 METHOD-1。",
+              "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+              "minLength": 1,
+              "not": {
+                "pattern": "[^A-Z0-9-]"
+              }
+            },
+            "minItems": 1,
+            "maxItems": 10,
+            "uniqueItems": true,
+            "description": "拆分时从源族移入新族的条目地址列表。"
+          },
+          "entry_number_map": {
+            "type": "object",
+            "description": "仅用于 split 或 merge。将本次移动集合中的源 entry_ip 映射为目标族内的整数编号 1..999999999，例如 {\"OLD-1\": 4}。其余条目沿用原编号参加冲突预检。",
+            "propertyNames": {
+              "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+              "not": {
+                "pattern": "[^A-Z0-9-]"
+              }
+            },
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999999
+            }
+          },
+          "cascade": {
+            "type": "boolean",
+            "default": false,
+            "description": "删除非空族时设为 true，表示连同下属条目一并删除。"
+          },
+          "request_id": {
+            "type": "string",
+            "description": "可选持久幂等标识。同一认知库内，同一标识仅重试同一工具的相同参数。",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "const": "create"
+              },
+              "family_ip": {},
+              "topic_description": {},
+              "request_id": {}
+            },
+            "required": [
+              "action",
+              "family_ip",
+              "topic_description"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "update_topic"
+              },
+              "family_ip": {},
+              "topic_description": {},
+              "request_id": {}
+            },
+            "required": [
+              "action",
+              "family_ip",
+              "topic_description"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "rename"
+              },
+              "family_ip": {},
+              "new_family_ip": {},
+              "request_id": {}
+            },
+            "required": [
+              "action",
+              "family_ip",
+              "new_family_ip"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "delete"
+              },
+              "family_ip": {},
+              "cascade": {},
+              "request_id": {}
+            },
+            "required": [
+              "action",
+              "family_ip"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "move_entry"
+              },
+              "entry_ip": {},
+              "target_family_ip": {},
+              "target_entry_number": {},
+              "request_id": {}
+            },
+            "required": [
+              "action",
+              "entry_ip",
+              "target_family_ip"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "split"
+              },
+              "family_ip": {},
+              "new_family_ip": {},
+              "topic_description": {},
+              "entry_ips": {},
+              "entry_number_map": {},
+              "request_id": {}
+            },
+            "required": [
+              "action",
+              "family_ip",
+              "new_family_ip",
+              "topic_description",
+              "entry_ips"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "merge"
+              },
+              "family_ip": {},
+              "target_family_ip": {},
+              "entry_number_map": {},
+              "request_id": {}
+            },
+            "required": [
+              "action",
+              "family_ip",
+              "target_family_ip"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    }
+  ],
+  "error_contract": {
+    "isError": true,
+    "payload": {
+      "code": "规范错误码",
+      "message": "可读的处理提示",
+      "details": {}
+    },
+    "payload_location": "structuredContent",
+    "details_rule": "对象，无附加信息时使用 {}",
+    "codes": {
+      "INVALID_ARGUMENT": "参数不符合工具 schema 或输入约束，请按参数说明修正。",
+      "BINDING_REQUIRED": "当前会话尚未绑定认知库，请先调用 bind_library。",
+      "SESSION_ALREADY_BOUND": "当前会话已绑定一个认知库，可继续使用该库。",
+      "SESSION_REBOUND": "当前会话已失去该库访问权，请确认接续主体。",
+      "LIBRARY_NOT_FOUND": "目标库不存在或已停止访问，请从目录选择可用认知库。",
+      "BIND_APPROVAL_DENIED": "用户拒绝了本次接续申请。",
+      "APPROVAL_EXPIRED": "申请已失效，如仍需接续请重新申请。",
+      "FAMILY_NOT_FOUND": "找不到指定族，请检查族地址。",
+      "ENTRY_NOT_FOUND": "找不到指定条目，请检查条目地址。",
+      "FAMILY_EXISTS": "新族地址已存在，请另选族地址。",
+      "FAMILY_FULL": "目标族将超过 10 条存活条目，请减少迁入数量或更换目标族。",
+      "FAMILY_NOT_EMPTY": "删除非空族前请处理其条目，或明确指定 cascade=true。",
+      "ADDRESS_OCCUPIED": "条目地址已被使用，请另选编号。",
+      "BLACK_IP_LOCKED": "黑色断链仍锁定相关地址，请清理断链或另选地址。",
+      "REFERENCE_NOT_FOUND": "提交的 @IP 没有对应的存活条目，请修正该引用。",
+      "SELF_REFERENCE": "条目引用了自身地址，请移除该引用。",
+      "REVIEW_NOT_FOUND": "没有本次确认可解除的灰色警戒，请查看当前待复核。",
+      "CANNOT_ACK_BLACK_LINK": "目标是黑色断链，请清理死引用或删除下游条目。",
+      "INVALID_RELOCATION": "源与目标或编号映射不符合本次移动要求，请检查地址与移动集合。",
+      "RELOCATION_CONFLICT": "目标地址有冲突，请按完整冲突清单修正后重试。",
+      "REWRITE_EXCEEDS_LIMIT": "自动引用改写后有字段超长，请缩短正文或改选较短地址。",
+      "IDEMPOTENCY_CONFLICT": "该 request_id 已用于其他工具或参数，请复用原请求或另选标识。",
+      "INVALID_CURSOR": "游标无法解析，请从第一页重查。",
+      "STALE_CURSOR": "游标绑定的认知库、查询或搜索代数已不匹配，请从第一页重查。",
+      "STORAGE_ERROR": "认知库存储操作未能完成，请检查守护进程状态。"
+    },
+    "code_details": {
+      "RELOCATION_CONFLICT": "conflicts 为数组，每行含 kind（batch_duplicate、occupied 或 black_locked）、destination_ip 与 source_entry_ips（整族黑锁无对应迁入条目时为空数组）。",
+      "REWRITE_EXCEEDS_LIMIT": "violations 为数组，每行含操作前的 entry_ip、field 与 resulting_length（Unicode 码点数）。"
+    }
+  },
+  "receipt_fields": {
+    "bind_library": "status 为 bound 或 pending_approval，并返回 library_id、library_name。待审批回执附 request_id 和 message。",
+    "write_entry": "返回 entry_ip、status（操作名）、revision。按动作返回 field_lengths（Unicode 码点数）、references、affected_references，以及 retained_fields 与 retained_fields_notice（符合深层字段保留条件时）。",
+    "manage_family": "返回 action、revision。地址变化时返回 address_mappings（每行 from、to），确有他条引用改写时附 auto_rewritten_references（每行 entry_ip、field、from_ip、to_ip、occurrences）和 auto_rewrite_notice。删除族时返回 affected_references。",
+    "affected_references": "每行包含下游 entry_ip、上游 target_ip、field、occurrences、review_level（grey_updated、black_deleted，或级联共删时的 null）。",
+    "pending_reviews_reminder": "存在未解决项时随成功的 write_entry、manage_family 以及创建绑定回放返回当前清单。每行包含 entry_ip、fields、target_ip、event（updated 或 deleted）、level（grey 或 black）。幂等回放从当前库重新生成。"
+  },
+  "example_tool_calls": [
+    {
+      "name": "coglib_guide",
+      "arguments": {}
+    },
+    {
+      "name": "list_libraries",
+      "arguments": {
+        "query": "日常观察"
+      }
+    },
+    {
+      "name": "bind_library",
+      "arguments": {
+        "name": "日常观察主体"
+      }
+    },
+    {
+      "name": "bind_library",
+      "arguments": {
+        "library_id": "L-01J9A8",
+        "reason": "新会话接续日常观察主体"
+      }
+    },
+    {
+      "name": "view_index",
+      "arguments": {
+        "expanded_families": [
+          "FRUIT"
+        ]
+      }
+    },
+    {
+      "name": "query_family",
+      "arguments": {
+        "family_ip": "FRUIT"
+      }
+    },
+    {
+      "name": "query_entry",
+      "arguments": {
+        "entry_ip": "FRUIT-1"
+      }
+    },
+    {
+      "name": "search_entries",
+      "arguments": {
+        "query": "水果",
+        "mode": "literal",
+        "limit": 5
+      }
+    },
+    {
+      "name": "write_entry",
+      "arguments": {
+        "action": "create",
+        "entry_ip": "FRUIT-1",
+        "belief": "苹果是红的。",
+        "confidence": "高",
+        "explanation": "稍微深入想，我想起熟悉的红苹果外观，以及用这个颜色印象把苹果和橘子区别开的经验。",
+        "evidence_chain": "观察记录索引：images/apple-01.png、images/apple-02.png。"
+      }
+    },
+    {
+      "name": "write_entry",
+      "arguments": {
+        "action": "update",
+        "entry_ip": "FRUIT-1",
+        "confidence": "低"
+      }
+    },
+    {
+      "name": "write_entry",
+      "arguments": {
+        "action": "ack_review",
+        "entry_ip": "MODEL-2",
+        "target_ip": "METHOD-1"
+      }
+    },
+    {
+      "name": "write_entry",
+      "arguments": {
+        "action": "delete",
+        "entry_ip": "FRUIT-1"
+      }
+    },
+    {
+      "name": "manage_family",
+      "arguments": {
+        "action": "create",
+        "family_ip": "FRUIT",
+        "topic_description": "水果的日常印象与认识"
+      }
+    },
+    {
+      "name": "manage_family",
+      "arguments": {
+        "action": "move_entry",
+        "entry_ip": "FRUIT-1",
+        "target_family_ip": "VALIDATION",
+        "target_entry_number": 3
+      }
+    },
+    {
+      "name": "manage_family",
+      "arguments": {
+        "action": "merge",
+        "family_ip": "OLDMETHOD",
+        "target_family_ip": "METHOD",
+        "entry_number_map": {
+          "OLDMETHOD-1": 4
+        }
+      }
+    }
+  ],
+  "example_write_result": {
+    "entry_ip": "FRUIT-1",
+    "status": "create",
+    "revision": 1,
+    "field_lengths": {
+      "belief": 6,
+      "explanation": 40,
+      "evidence_chain": 47
+    },
+    "references": [],
+    "affected_references": []
+  },
+  "reference_notification_example": {
+    "entry_ip": "METHOD-1",
+    "status": "update",
+    "revision": 12,
+    "retained_fields": [
+      "explanation",
+      "evidence_chain"
+    ],
+    "retained_fields_notice": "本次仅修改了 belief，原有 explanation 与 evidence_chain 已原样保留，请确认其与新信条仍一致。",
+    "affected_references": [
+      {
+        "entry_ip": "MODEL-2",
+        "field": "belief",
+        "occurrences": 1,
+        "review_level": "grey_updated",
+        "target_ip": "METHOD-1"
+      },
+      {
+        "entry_ip": "MODEL-2",
+        "field": "evidence_chain",
+        "occurrences": 2,
+        "review_level": "grey_updated",
+        "target_ip": "METHOD-1"
+      },
+      {
+        "entry_ip": "RESULT-3",
+        "field": "explanation",
+        "occurrences": 1,
+        "review_level": "grey_updated",
+        "target_ip": "METHOD-1"
+      }
+    ],
+    "pending_reviews_reminder": [
+      {
+        "entry_ip": "MODEL-2",
+        "fields": [
+          "belief",
+          "evidence_chain"
+        ],
+        "target_ip": "METHOD-1",
+        "event": "updated",
+        "level": "grey"
+      },
+      {
+        "entry_ip": "RESULT-3",
+        "fields": [
+          "explanation"
+        ],
+        "target_ip": "METHOD-1",
+        "event": "updated",
+        "level": "grey"
+      }
+    ]
+  },
+  "auto_rewrite_notice_example": {
+    "action": "move_entry",
+    "revision": 13,
+    "address_mappings": [
+      {
+        "from": "FRUIT-1",
+        "to": "VALIDATION-3"
+      }
+    ],
+    "auto_rewritten_references": [
+      {
+        "entry_ip": "SUMMARY-2",
+        "field": "explanation",
+        "from_ip": "FRUIT-1",
+        "to_ip": "VALIDATION-3",
+        "occurrences": 1
+      }
+    ],
+    "auto_rewrite_notice": "以上相关条目中的活引用已随地址变更一并自动更新，无需额外修订。"
+  },
+  "rebind_pending_example": {
+    "status": "pending_approval",
+    "request_id": "REQ-0001",
+    "library_id": "L-01J9A8",
+    "library_name": "日常观察主体",
+    "message": "接续申请已提交，等待用户通过 coglib-admin requests 审批。"
+  },
+  "epistemic_example": {
+    "context": "日常信念与深层思考分层的格式示例",
+    "tool": "write_entry",
+    "arguments": {
+      "action": "create",
+      "entry_ip": "FRUIT-1",
+      "belief": "苹果是红的。",
+      "confidence": "高",
+      "explanation": "稍微深入想，我想起熟悉的红苹果外观，以及用这个颜色印象把苹果和橘子区别开的经验。",
+      "evidence_chain": "观察记录索引：images/apple-01.png、images/apple-02.png。"
+    }
+  }
+}
