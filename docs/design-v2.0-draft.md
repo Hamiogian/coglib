@@ -300,7 +300,7 @@ Call coglib_guide for the full rules.
 
 ### 1. 渠道分工（三维注意力）
 
-注意力特权分为信任、时机、持续三维（见「知衡」COGLIB-9）：
+注意力特权分为信任、时机、持续三维（见「知衡」HARNESS-5）：
 - **项目规则文件中的条件式锚点**（CLAUDE.md / AGENTS.md / GEMINI.md）：持续在场，只放“何时写回”的触发句；
 - **hook 注入的 brief**：信任级别高、时机准（绑定那一刻、压缩或恢复后），但会随对话变长被冲淡；
 - **Claude Code 的 `PreCompact`**：让压缩摘要保留绑定信息，与 `SessionStart(compact)` 形成双保险。
@@ -315,7 +315,7 @@ Call coglib_guide for the full rules.
 ### 3. 已知限制
 
 - **恢复后需要重新绑定**：Claude Code 与 Codex 的 `resume` 会重启进程、重新连接 MCP，而 coglib 的绑定跟随 MCP 连接（ROADMAP-7）。因此 `resume` 文本写明“若 coglib 报 BINDING_REQUIRED，用该 library_id 调用 bind_library”；压缩不断开连接，绑定仍然有效。
-- **agy 的工具名**：agy 的工作区插件 MCP 工具是懒加载的，经 `call_mcp_tool` 调用（COGLIB-4）。适配器同时匹配 `bind_library|call_mcp_tool`，并从包装参数中找出 bind_library 的参数；包装参数的确切结构尚未实测。
+- **agy 的工具名**：agy 的工作区插件 MCP 工具是懒加载的，经 `call_mcp_tool` 调用（「知衡」HARNESS-1）。适配器同时匹配 `bind_library|call_mcp_tool`，并从包装参数中找出 bind_library 的参数；包装参数的确切结构尚未实测。
 - **agy 的“已绑定”判断只能近似**：agy 拿不到 bind_library 的结果，只能在 `PreInvocation` 时查看库是否“已绑定且在线”。如果 agy 申请接续时另一个在线会话正占用该库，brief 会在审批前注入。
 - **agy 不处理压缩**：没有对应事件，也不靠读对话记录推断。
 
