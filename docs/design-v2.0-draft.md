@@ -286,32 +286,43 @@ Call coglib_guide for the full rules.
 
 ## 七、Harness 适配层
 
-仓库新增 `adapters/`，每个 Harness 一个子目录，只包含该 Harness 的配置片段与脚本；brief 文本一律从 `coglib-admin brief` 读取。
+三个适配器共用 `coglib/adapter.py`，从 `coglib-admin --workspace <W> --json brief <library_id>` 获取 brief。Claude Code 和 Codex 依据本会话的成功绑定结果，把库 ID 和记录时间原子写入 `<W>/.coglib/adapters/<harness>/sessions/<key>.json`。恢复与压缩使用同一会话标识查找记录。
 
-### 1. `adapters/claude-code/`
-
-以项目级 `.claude/settings.json` 的 hooks 实现：
-
-| Hook | 匹配 | 行为 |
+| Harness | 项目配置 | Hook 行为 |
 | --- | --- | --- |
-| `PostToolUse` | `mcp__coglib__bind_library` | 结果 `status` 为 `bound` 时，以附加上下文注入 brief，并按 Claude Code 的 `session_id` 写入标记文件 `.coglib/adapters/claude-code/<session_id>.json`（记录 `library_id`、`library_name`）。 |
-| `SessionStart` | `compact`、`resume` | 存在该会话的标记文件时，注入“You are bound to {library_name} ({library_id}). Call view_index to resume.”与 brief。 |
-| 可选：斜杠命令或 skill `/coglib` | 用户主动调用 | 以用户消息身份引导绑定指定认知库。 |
+| Claude Code | `.claude/settings.json`、`CLAUDE.md` | `PostToolUse` 在绑定成功后注入 brief；`SessionStart` 在压缩或恢复后注入绑定说明和 brief；`PreCompact` 在已有绑定记录时输出摘要提示。 |
+| Codex | `.codex/hooks.json`、`.codex/config.toml`、`AGENTS.md` | `PostToolUse` 和 `SessionStart` 使用与 Claude Code 相同的附加上下文格式。安装时补齐缺失的 `[mcp_servers.coglib]`。 |
+| Antigravity（agy） | `.agent/hooks.json` 中的 `coglib-adapter`、`GEMINI.md` | `PostToolUse` 按会话记录绑定参数；`PreInvocation` 按库 ID 或同名的最新创建库查找，待库已绑定且在线时注入一次 brief。记录超过 30 分钟后在查找时清除。 |
 
-已核实（2026-11-28，Claude Code 官方文档 hooks / mcp / plugins 参考）：
-- `PostToolUse` 的 `matcher` 可精确匹配 `mcp__coglib__bind_library`；hook 输入含 `tool_response`；以 `{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"..."}}` 注入上下文，单字段上限 10,000 字符（超出转存文件，模型只见 2,000 字符预览）。PostToolUse 的普通 stdout 不会进入上下文。
-- `SessionStart` 匹配器含 `startup`、`resume`、`clear`、`compact`（自动与手动压缩均触发）、`fork`，可用同样形式或普通 stdout 注入。须用 `command` 类型 hook（`mcp_tool` 类型在启动和恢复时被跳过）。
-- 文档建议注入文本用陈述句而非命令式，命令式可能触发防注入机制——与第二节原则 4 的措辞方向一致。
-- 交互式会话中，项目 hooks 须先接受工作区信任对话框才会运行。
-- 若把 MCP 服务打包进插件，工具名会变为 `mcp__plugin_<plugin>_<server>__<tool>`，hook 匹配器须随之改变；因此适配层采用“用户级 MCP 注册 + 项目级 hooks”，不打包插件。
+安装器合并项目 hooks 并保留其他配置（可重复执行，结果逐字节一致）。项目规则块、恢复说明和压缩提示统一来自契约的 `adapter_texts`，均为英文，且只在用户要求绑定认知库后生效。hook 出错时一律输出该 Harness 的空操作并以 0 退出，不影响宿主；适配器从不读取任何对话记录（忽略 `transcript_path` / `transcriptPath`）。
 
-尚待实测：MCP 工具的 `tool_response` 具体结构（`content` 还是 `structuredContent`）；`session_id` 在 `--resume`、压缩前后是否稳定（文档未说明，标记文件不应只依赖它）；`compact` 注入内容在压缩后对话中的位置。标记文件与 ROADMAP-7（同一逻辑会话重连免重复审批）相关，可一并考虑。
+安装命令写入的是适配脚本的绝对路径，因此应在部署后的仓库位置（`/home/vodroot/memory-study/coglib/adapters/...`）执行，而不是在临时 worktree 中执行。
 
-### 2. `adapters/agy/`
+### 1. 渠道分工（三维注意力）
 
-- 在 `GEMINI.md`（或 agy 的工作区规则机制）中放一段带条件的说明：绑定 coglib 后遵循 brief。
-- agy 是否支持类似 hook 的机制待查证；如支持，按 Claude Code 的方式实现。
-- 插件命名空间与权限规则沿用 COGLIB-4（`mcp(coglib_coglib/*)`）。
+注意力特权分为信任、时机、持续三维（见「知衡」COGLIB-9）：
+- **项目规则文件中的条件式锚点**（CLAUDE.md / AGENTS.md / GEMINI.md）：持续在场，只放“何时写回”的触发句；
+- **hook 注入的 brief**：信任级别高、时机准（绑定那一刻、压缩或恢复后），但会随对话变长被冲淡；
+- **Claude Code 的 `PreCompact`**：让压缩摘要保留绑定信息，与 `SessionStart(compact)` 形成双保险。
+- 周期性提醒（如 UserPromptSubmit 插句、Stop 时检查写回）不在本版范围，留待第九节第 4 小节的实验决定。
+
+### 2. 已核实的宿主能力（2026-11-28）
+
+- **Claude Code**（官方文档 hooks / mcp / plugins 参考）：`PostToolUse` 的 matcher 可精确匹配 `mcp__coglib__bind_library`，输入含 `tool_response`；以 `hookSpecificOutput.additionalContext` 注入，单字段上限 10,000 字符，PostToolUse 的普通 stdout 不进入上下文。`SessionStart` 匹配器含 `startup`、`resume`、`clear`、`compact`、`fork`。`PreCompact` 的 stdout 作为压缩摘要指令。须用 `command` 类型 hook；交互式会话中项目 hooks 须先接受工作区信任。若把 MCP 服务打包进插件，工具名会变为 `mcp__plugin_<plugin>_<server>__<tool>`，故采用“用户级 MCP 注册 + 项目级 hooks”。文档建议注入文本用陈述句，命令式可能触发防注入机制。
+- **Codex 0.172**（官方文档与源码）：项目 `.codex/hooks.json`（须为受信任项目）；`SessionStart` 的 `source` 含 `startup`/`resume`/`compact`/`clear`/`fork`；`PostToolUse` 的 `tool_response` 含 MCP 调用结果；注入格式与 Claude Code 相同；MCP 工具名为 `mcp__coglib__<tool>`；结果中非空的 `structuredContent` 优先于 `content` 交给模型（v2 默认 text 通道正好避开）；`AGENTS.md` 合计上限 32 KiB。
+- **agy 1.5.18**（内置 agy-customizations 文档）：`PostToolUse` 不能注入，且文档未说明 MCP 结果字段；`PreInvocation` / `PostInvocation` 可用 `injectSteps` 注入；没有压缩或恢复事件。
+
+### 3. 已知限制
+
+- **恢复后需要重新绑定**：Claude Code 与 Codex 的 `resume` 会重启进程、重新连接 MCP，而 coglib 的绑定跟随 MCP 连接（ROADMAP-7）。因此 `resume` 文本写明“若 coglib 报 BINDING_REQUIRED，用该 library_id 调用 bind_library”；压缩不断开连接，绑定仍然有效。
+- **agy 的工具名**：agy 的工作区插件 MCP 工具是懒加载的，经 `call_mcp_tool` 调用（COGLIB-4）。适配器同时匹配 `bind_library|call_mcp_tool`，并从包装参数中找出 bind_library 的参数；包装参数的确切结构尚未实测。
+- **agy 的“已绑定”判断只能近似**：agy 拿不到 bind_library 的结果，只能在 `PreInvocation` 时查看库是否“已绑定且在线”。如果 agy 申请接续时另一个在线会话正占用该库，brief 会在审批前注入。
+- **agy 不处理压缩**：没有对应事件，也不靠读对话记录推断。
+
+### 4. 部署后实测清单
+
+- Claude Code / Codex：MCP 工具 `tool_response` 的实际结构；`session_id` 在 `resume` 与压缩前后是否稳定；`SessionStart(compact)` 注入内容与 `PreCompact` 摘要指令在压缩后对话中的位置。
+- agy：`call_mcp_tool` 的 `toolCall.args` 结构；`PreInvocation` 注入的 brief 是否在后续轮次保留。
 
 ---
 

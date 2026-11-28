@@ -30,6 +30,7 @@ PENDING_APPROVAL_MESSAGE = _CONTRACT["rebind_pending_example"]["message"]
 DUPLICATE_NAME_WARNING = _CONTRACT["duplicate_name_warning"]
 RECEIPT_HINTS = _CONTRACT["receipt_hints"]
 ATTENTION_BRIEF = _CONTRACT["attention_brief"]
+ADAPTER_TEXTS = _CONTRACT["adapter_texts"]
 _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 _JSON_TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool}
 

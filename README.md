@@ -79,6 +79,18 @@ coglib-admin delete-library <library_id>
 coglib-admin stop-daemon
 ```
 
+## Harness adapters
+
+在项目中安装 hooks 和规则说明（可重复执行，保留已有配置）。`--workspace` 须与 coglib MCP 服务使用的工作区相同；请在部署后的仓库位置执行，因为 hook 命令写入的是适配脚本的绝对路径。规则块只在用户要求绑定 coglib 后生效。
+
+```bash
+./adapters/claude-code/coglib-hook install --project /path/to/project --workspace /path/to/workspace
+./adapters/codex/coglib-hook install --project /path/to/project --workspace /path/to/workspace
+./adapters/agy/coglib-hook install --project /path/to/project --workspace /path/to/workspace
+```
+
+Codex 安装时会补齐缺失的 coglib MCP 注册。Claude Code 和 Antigravity 使用各自已有的 MCP 配置。
+
 ## 运行验收测试
 
 ```bash
@@ -89,6 +101,7 @@ python3 -m unittest discover -s tests -v
 
 ```text
 .
+├── adapters/           # Claude Code、Codex 与 Antigravity 的项目级 hooks
 ├── coglib/             # 纯 Python 3.12 标准库包（含内置 contract.json 与 bin/ 入口）
 ├── docs/               # 工具契约（contract.json）、v1.2.0 基线设计（design.md）与 v2.0.0 设计（design-v2.0-draft.md）
 ├── tests/              # 自动化验收与回归测试

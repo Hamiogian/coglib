@@ -71,8 +71,11 @@ class ContractTests(IsolatedTestCase):
         # Claude Code truncates server instructions at 4096 characters; v2 keeps them to a short contract note.
         self.assertLess(len(instructions), 600)
         for guidance in ("persistent cognitive library", "concepts and beliefs", "library_id",
-                         "bind_library", "list_libraries", "view_index", "coglib_guide"):
+                         "When the user asks you to work with a coglib library, call bind_library",
+                         "list_libraries", "view_index", "coglib_guide"):
             self.assertIn(guidance, instructions)
+        self.assertIn("Bind a library when the user asks you to work with one.", manual)
+        self.assertIn("call bind_library with library_id {library_id}", CONTRACT["adapter_texts"]["resume"])
         for heading in ("1. The subject and the library", "3. Concepts, beliefs and deep thought",
                         "4. When to write", "5. How concepts evolve", "7. @IP back-propagation and two-level reviews"):
             self.assertIn(heading, manual)
