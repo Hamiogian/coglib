@@ -70,6 +70,13 @@
 
 concept 是认知中被识别为一体的那个东西。它可以很具体（一个人、一个项目），也可以很抽象（一条研究路线、一种方法、一个问题）。
 
+**具体优先与粒度法则（2026-11-28 补充）**：`concept` 一词在英文中偏抽象，模型只看到工具名时容易建出 “Methodology” 一类伞形主题，退回 v1 的“主题包”；反方向则可能为单条认识开碎片概念。因此所有定义概念的文本（`manage_concept` 描述、guide 第 3 节、brief、`understanding` 参数描述）都：
+- 先给具体例子，再给抽象例子：the user you work with、this codebase、a specific bug、a project、a method、a question；
+- 给出一条粒度经验法则，同时覆盖两个方向：“A good concept is one you would want to recall as a whole when it comes up. If you cannot state its understanding without listing sub-topics, it is too broad: differentiate it. If it would only ever hold one belief, that belief probably belongs in a broader concept.”
+- `understanding` 要求 “in a few sentences”，使“写不出简短理解”本身成为“太大”的信号。
+
+这只是措辞，不新增规则；与机制的配合是：太大用 `differentiate`，太碎用 `merge` / `move_entry`，满 10 条时 `CONCEPT_FULL` 提示先加深再分化。
+
 | 字段 | 约束 | 语义 |
 | --- | --- | --- |
 | `concept_ip` | 库内唯一，`^[A-Z]+$`，由 AI 自取 | 简短、稳定的助记地址，用于寻址与 `@IP` 引用。语义不靠它表达。 |
@@ -161,7 +168,11 @@ concept 之间存在一种无向边。它只由分化产生，用于在 AI 看�
 
 **`understanding` 参数描述**
 
-> Your current understanding of what this concept is, as a whole. Entries refine it with sharper beliefs. Revise it as your understanding deepens.
+> Your current understanding of what this concept is, as a whole, in a few sentences. Entries refine it with sharper beliefs. Revise it as your understanding deepens.
+
+**`manage_concept` 描述开头（概念定义与粒度法则）**
+
+> A concept is anything you have come to see as one thing and hold beliefs about together, concrete or abstract: the user you work with, this codebase, a specific bug, a project, a method, a question. … A good concept is one you would want to recall as a whole when it comes up. If you cannot state its understanding without listing sub-topics, it is too broad: differentiate it. If it would only ever hold one belief, that belief probably belongs in a broader concept.
 
 **`differentiate` 动作描述**
 
@@ -259,8 +270,11 @@ When to use it:
   or counterexample, a real shift in confidence), write it back with write_entry.
   Don't wait for the end of the task; logs and to-dos stay outside the library.
 
-How it is organized: a concept is something you have come to see as one thing. Its
-understanding states what it is; its entries are sharper beliefs about it. When part of
+How it is organized: a concept is anything you have come to see as one thing, concrete or
+abstract — the user, this codebase, a bug, a method, a question. Its understanding states
+what it is in a few sentences; its entries are sharper beliefs about it. If you cannot
+state that understanding without listing sub-topics, the concept is too broad; if it would
+only ever hold one belief, that belief probably belongs in a broader concept. When part of
 a concept becomes clear enough to stand on its own, differentiate it, and the two stay
 linked as related concepts. When a concept comes into view, follow its related concepts
 and @IP references.
@@ -336,6 +350,7 @@ Call coglib_guide for the full rules.
 
 只重跑 LoCoMo conv-26 的建库阶段（不答题），对比 v1.2.0 与 v2.0.0：
 - 按时间、场次命名的碎片概念数量；
+- 伞形概念数量（`understanding` 只能写成子主题列表的概念）与单条目概念的比例——检验“具体优先与粒度法则”（LoCoMo 中的 Caroline、Melanie 正是具体人物，适合检验具体对象能否自然成为概念）；
 - 每个概念的条目数分布；
 - `differentiate` 的次数与人工判读的合理性；
 - related 边与 `@IP` 边的数量；

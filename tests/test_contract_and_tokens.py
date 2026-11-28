@@ -121,6 +121,27 @@ class ContractTests(IsolatedTestCase):
                 self.assertIn(sentence, descriptions[tool])
         self.assertIn("not by time, session or capacity", descriptions["manage_concept"])
 
+    def test_concept_texts_give_concrete_examples_and_a_grain_heuristic(self):
+        descriptions = {tool["name"]: tool for tool in CONTRACT["tools"]}
+        manage = descriptions["manage_concept"]
+        brief = contract.build_attention_brief("L-1", "知衡")
+        grain = "If you cannot state its understanding without listing sub-topics, it is too broad"
+        for text in (manage["description"], CONTRACT["guide_manual"]):
+            with self.subTest(text=text[:40]):
+                self.assertIn("concrete or abstract", text)
+                self.assertIn("the user you work with, this codebase, a specific bug", text)
+                self.assertIn(grain, text)
+                self.assertIn("If it would only ever hold one belief, that belief probably belongs in a broader concept.",
+                              text)
+        # Concrete examples come before abstract ones, so the word "concept" is not read as abstract-only.
+        description = manage["description"]
+        self.assertLess(description.index("the user you work with"), description.index("a method"))
+        self.assertIn("the user, this codebase, a bug, a method, a question", brief)
+        self.assertIn("too broad", brief)
+        self.assertIn("belongs in a broader concept", brief)
+        self.assertIn("as a whole, in a few sentences.", manage["inputSchema"]["properties"]["understanding"]["description"])
+        self.assertLess(len(description), 4096)
+
     def test_all_eighteen_examples_pass_both_argument_validators(self):
         self.assertEqual(len(CONTRACT["example_tool_calls"]), 18)
         self.assertEqual({example["name"] for example in CONTRACT["example_tool_calls"]}, TOOLS)
