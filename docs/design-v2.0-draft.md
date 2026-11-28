@@ -41,7 +41,7 @@
 ### 3. 来自跨 Harness 接入的证据（2026-11-28，Claude Code）
 
 - **契约被宿主截断**：顶层带 `oneOf` 的 3 个工具被 Claude Code 静默丢弃（已由 `c8b64ea` 修复）。
-- **注意力特权实际为零**：本次会话的系统提示中，coglib 的 `initialize_instructions` 没有出现；工具以延迟加载方式出现，起初只有工具名可见，描述与 schema 需主动检索后才加载。
+- **注意力特权不稳定**：本次会话的系统提示中，coglib 的 `initialize_instructions` 没有出现；工具以延迟加载方式出现，起初只有工具名可见，描述与 schema 需主动检索后才加载。（2026-11-28 补充：官方文档写明开启工具搜索时 instructions 仍在会话开始时加载，上限 4096 字符；同一会话中稍后启动的子 agent 也确实看到了 coglib 的 instructions。本次缺失更可能是会话启动时连接时序所致，而非 Claude Code 不注入。结论修正为“特权位存在但不可依赖”，不影响适配层方案：压缩与恢复后的重新锚定仍只能由适配层提供。）
 - **AUI 没有送达**：coglib 同时返回 `content[0].text`（声明式视图）与 `structuredContent`（JSON），Claude Code 交给模型的是 JSON。`<coglib:self_beliefs>`、`<coglib:review_alert>` 及中文视图均未送达。
 
 推论：在部分 Harness 中，**唯一始终在场的是工具名**；任何必不可少的东西都不能只放在一个渠道里。
@@ -241,7 +241,7 @@ shows existing libraries), then view_index. Call coglib_guide for the full rules
 
 ### 3. brief（单一来源，草稿）
 
-由仓库内单一来源维护，`coglib-admin brief [--library-id ID]` 输出，各 Harness 适配读取后注入。适配在绑定后调用时传入 `library_id`，开头一段由库名与 ID 动态填充：
+由契约中的单一来源 `attention_brief` 维护，`coglib-admin brief <library_id>` 输出，各 Harness 适配读取后注入。开头一段由库名与 ID 动态填充：
 
 ```
 {library_name} ({library_id}) is a continuing cognitive subject. It lives in this
@@ -284,7 +284,14 @@ Call coglib_guide for the full rules.
 | `SessionStart` | `compact`、`resume` | 存在该会话的标记文件时，注入“You are bound to {library_name} ({library_id}). Call view_index to resume.”与 brief。 |
 | 可选：斜杠命令或 skill `/coglib` | 用户主动调用 | 以用户消息身份引导绑定指定认知库。 |
 
-实现前需核实：`PostToolUse` 能否匹配 MCP 工具并读取其结果；`SessionStart` 的 `compact`/`resume` 能否注入附加上下文；hook 输入中 `session_id` 的稳定性。标记文件与 ROADMAP-7（同一逻辑会话重连免重复审批）相关，可一并考虑。
+已核实（2026-11-28，Claude Code 官方文档 hooks / mcp / plugins 参考）：
+- `PostToolUse` 的 `matcher` 可精确匹配 `mcp__coglib__bind_library`；hook 输入含 `tool_response`；以 `{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"..."}}` 注入上下文，单字段上限 10,000 字符（超出转存文件，模型只见 2,000 字符预览）。PostToolUse 的普通 stdout 不会进入上下文。
+- `SessionStart` 匹配器含 `startup`、`resume`、`clear`、`compact`（自动与手动压缩均触发）、`fork`，可用同样形式或普通 stdout 注入。须用 `command` 类型 hook（`mcp_tool` 类型在启动和恢复时被跳过）。
+- 文档建议注入文本用陈述句而非命令式，命令式可能触发防注入机制——与第二节原则 4 的措辞方向一致。
+- 交互式会话中，项目 hooks 须先接受工作区信任对话框才会运行。
+- 若把 MCP 服务打包进插件，工具名会变为 `mcp__plugin_<plugin>_<server>__<tool>`，hook 匹配器须随之改变；因此适配层采用“用户级 MCP 注册 + 项目级 hooks”，不打包插件。
+
+尚待实测：MCP 工具的 `tool_response` 具体结构（`content` 还是 `structuredContent`）；`session_id` 在 `--resume`、压缩前后是否稳定（文档未说明，标记文件不应只依赖它）；`compact` 注入内容在压缩后对话中的位置。标记文件与 ROADMAP-7（同一逻辑会话重连免重复审批）相关，可一并考虑。
 
 ### 2. `adapters/agy/`
 

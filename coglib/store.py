@@ -18,14 +18,25 @@ from .errors import IDEMPOTENCY_CONFLICT, INVALID_ARGUMENT, STORAGE_ERROR
 from .tokens import canonical_args_json
 
 SCHEMA_VERSION = SERVER_VERSION
-_SNAPSHOT_SCHEMA_VERSIONS = {"1.0.1", SCHEMA_VERSION}
+_V1_SCHEMA_VERSIONS = frozenset({"1.0.1", "1.1.0", "1.2.0"})
+
+# Storage keeps its v1 vocabulary (families, family_ip, topic_description); the contract maps it to concepts.
+_RELATIONS_SCHEMA = (
+    """CREATE TABLE concept_relations(
+    a_object_id TEXT NOT NULL REFERENCES families(object_id) ON DELETE CASCADE,
+    b_object_id TEXT NOT NULL REFERENCES families(object_id) ON DELETE CASCADE,
+    created_revision INTEGER NOT NULL,
+    PRIMARY KEY(a_object_id, b_object_id), CHECK(a_object_id < b_object_id)
+)""",
+    "CREATE INDEX idx_relation_b ON concept_relations(b_object_id)",
+)
 
 _LIBRARY_SCHEMA = """
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE families(
     object_id TEXT PRIMARY KEY, family_ip TEXT UNIQUE NOT NULL,
     topic_description TEXT NOT NULL, last_used_seq INTEGER NOT NULL,
-    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, name TEXT NOT NULL
 );
 CREATE TABLE entries(
     object_id TEXT PRIMARY KEY,
@@ -60,8 +71,8 @@ CREATE TABLE idempotency_records(
     request_id TEXT PRIMARY KEY, tool TEXT NOT NULL, canonical_args TEXT NOT NULL,
     base_receipt_json TEXT NOT NULL, created_at TEXT NOT NULL
 );
-"""
-_LIBRARY_COLUMNS = {
+""" + "".join(statement + ";\n" for statement in _RELATIONS_SCHEMA)
+_V1_LIBRARY_COLUMNS = {
     "meta": "key value",
     "families": "object_id family_ip topic_description last_used_seq created_at updated_at",
     "entries": "object_id family_object_id entry_number belief confidence explanation evidence_chain created_at updated_at",
@@ -70,6 +81,12 @@ _LIBRARY_COLUMNS = {
     "audit_log": "seq timestamp actor tool action summary_json",
     "idempotency_records": "request_id tool canonical_args base_receipt_json created_at",
 }
+_LIBRARY_COLUMNS = {
+    **_V1_LIBRARY_COLUMNS,
+    "families": _V1_LIBRARY_COLUMNS["families"] + " name",
+    "concept_relations": "a_object_id b_object_id created_revision",
+}
+_V1_CONFIDENCE = {"高": "high", "中": "medium", "低": "low"}
 
 _connection_locks = WeakValueDictionary()
 _connection_locks_guard = Lock()
@@ -362,18 +379,66 @@ def backup_sqlite_db(src_path: Path, dst_path: Path) -> Path:
     return dst_path
 
 
+def _migrate_v1(db: sqlite3.Connection) -> dict:
+    """Migrate a 1.x library to the 2.0 schema inside the caller's write transaction."""
+    previous = metadata(db)["schema_version"]
+    db.execute("ALTER TABLE families ADD COLUMN name TEXT NOT NULL DEFAULT ''")
+    db.execute("UPDATE families SET name = family_ip")
+    for statement in _RELATIONS_SCHEMA:
+        db.execute(statement)
+    db.executemany("UPDATE entries SET confidence = ? WHERE confidence = ?",
+                   [(new, old) for old, new in _V1_CONFIDENCE.items()])
+    current = metadata(db)
+    set_meta(db, "content_generation", current["content_generation"] + 1)
+    set_meta(db, "schema_version", SCHEMA_VERSION)
+    return {"from": previous, "to": SCHEMA_VERSION}
+
+
+def library_schema_version(path: Path) -> str:
+    with transaction(path) as db:
+        return metadata(db)["schema_version"]
+
+
+def migrate_library_db(path: Path, backup_path: Path, actor: str = "system") -> dict | None:
+    """Back up and migrate a live 1.x library; return None when it is already current."""
+    path = Path(path)
+    version = library_schema_version(path)
+    if version == SCHEMA_VERSION:
+        return None
+    if version not in _V1_SCHEMA_VERSIONS:
+        raise error(STORAGE_ERROR, reason=f"unsupported library schema_version {version}")
+    backup_sqlite_db(path, backup_path)
+    with transaction(path, write=True) as db:
+        if metadata(db)["schema_version"] == SCHEMA_VERSION:
+            return None
+        summary = {**_migrate_v1(db), "backup": str(backup_path)}
+        append_audit(db, actor, "migrate", "schema_migration", summary)
+    return summary
+
+
+def _snapshot_layout(db: sqlite3.Connection) -> str:
+    found = {
+        table: [row[1] for row in db.execute(f"PRAGMA table_info({table})")] for table in _LIBRARY_COLUMNS
+    }
+    if all(found[table] == columns.split() for table, columns in _LIBRARY_COLUMNS.items()):
+        return "v2"
+    if not found["concept_relations"] and all(
+        found[table] == columns.split() for table, columns in _V1_LIBRARY_COLUMNS.items()
+    ):
+        return "v1"
+    raise error(STORAGE_ERROR, reason="invalid coglib snapshot schema")
+
+
 def _validate_snapshot(db: sqlite3.Connection) -> dict:
-    for table, columns in _LIBRARY_COLUMNS.items():
-        found = [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
-        if found != columns.split():
-            raise error(STORAGE_ERROR, reason="invalid coglib snapshot schema", table=table)
+    layout = _snapshot_layout(db)
     if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
         raise error(STORAGE_ERROR, reason="invalid coglib snapshot")
     if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise error(STORAGE_ERROR, reason="snapshot failed foreign key validation")
     saved = metadata(db)
+    expected = _V1_SCHEMA_VERSIONS if layout == "v1" else {SCHEMA_VERSION}
     if (
-        saved["schema_version"] not in _SNAPSHOT_SCHEMA_VERSIONS or not saved["library_id"]
+        saved["schema_version"] not in expected or not saved["library_id"]
         or (saved["library_name"] is not None and not isinstance(saved["library_name"], str))
         or any(saved[key] < 0 for key in ("revision", "content_generation", "last_used_seq"))
     ):
@@ -412,8 +477,11 @@ def restore_library_db(live_db_path: Path, snapshot_path: Path, actor: str = "ad
                         "library_id": current["library_id"], "revision": saved["revision"],
                         "content_generation": current["content_generation"] + 1,
                     }
+                    staged.execute("PRAGMA foreign_keys=ON")
                     staged.execute("BEGIN IMMEDIATE")
                     with staged:
+                        if saved["schema_version"] != SCHEMA_VERSION:
+                            _migrate_v1(staged)
                         staged.execute("DELETE FROM audit_log")
                         staged.execute("DELETE FROM sqlite_sequence WHERE name = 'audit_log'")
                         if audit_sequence is not None:

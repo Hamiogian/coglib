@@ -10,21 +10,22 @@ import sqlite3
 from uuid import uuid4
 
 from . import errors as codes
-from .contract import AUTO_REWRITE_NOTICE, REQUIREMENTS, RETAINED_FIELDS_NOTICE, error, validate_tool_args
+from .contract import AUTO_REWRITE_NOTICE, RECEIPT_HINTS, REQUIREMENTS, RETAINED_FIELDS_NOTICE, error, validate_tool_args
 from .store import append_audit, json_text, metadata, now, record_request, request_receipt, set_meta, transaction
 from .tokens import extract_references, rewrite_references_single_pass, validate_entry_ip, validate_non_blank_text
 
 _PROSE_FIELDS = tuple(REQUIREMENTS["reference_backpropagation"]["tokenizer"]["fields"])
 _CONTENT_FIELDS = ("belief", "confidence", "explanation", "evidence_chain")
-_FIELD_LIMITS = REQUIREMENTS["writing_and_family_rules"]["rewrite_length_preflight"]["limits_in_unicode_code_points"]
-_CAPACITY = REQUIREMENTS["capacity_per_family"]
-_DEFAULT_EXPANSION = REQUIREMENTS["max_expanded_families"]
+_FIELD_LIMITS = REQUIREMENTS["writing_and_concept_rules"]["rewrite_length_preflight"]["limits_in_unicode_code_points"]
+_CAPACITY = REQUIREMENTS["capacity_per_concept"]
+_DEFAULT_EXPANSION = REQUIREMENTS["max_expanded_concepts"]
 _SEARCH_FIELDS = tuple(REQUIREMENTS["search_fields"])
 _ASCII_CASE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 _ENTRY_ADDRESSES = """
 WITH addressed AS (
-    SELECT e.*, f.family_ip, f.topic_description, f.family_ip || '-' || e.entry_number AS entry_ip
+    SELECT e.*, f.family_ip AS concept_ip, f.name, f.topic_description AS understanding,
+           f.family_ip || '-' || e.entry_number AS entry_ip
     FROM entries e JOIN families f ON f.object_id = e.family_object_id
 )
 """
@@ -47,17 +48,74 @@ LEFT JOIN addressed upstream ON upstream.object_id = p.upstream_object_id
 """
 
 
-def _family(db: sqlite3.Connection, family_ip: str) -> sqlite3.Row:
-    row = db.execute("SELECT * FROM families WHERE family_ip = ?", (family_ip,)).fetchone()
+_CONCEPT_SELECT = """SELECT object_id, family_ip AS concept_ip, name, topic_description AS understanding
+FROM families"""
+
+
+def _concept(db: sqlite3.Connection, concept_ip: str) -> sqlite3.Row:
+    row = db.execute(_CONCEPT_SELECT + " WHERE family_ip = ?", (concept_ip,)).fetchone()
     if row is None:
-        raise error(codes.FAMILY_NOT_FOUND, family_ip=family_ip)
+        raise error(codes.CONCEPT_NOT_FOUND, concept_ip=concept_ip)
     return row
 
 
-def _entry_at(db: sqlite3.Connection, family_ip: str, number: int) -> sqlite3.Row | None:
+def _related(db: sqlite3.Connection, concept_id: str) -> list[dict]:
+    rows = db.execute(
+        """SELECT f.family_ip AS concept_ip, f.name FROM concept_relations r
+           JOIN families f ON f.object_id = CASE WHEN r.a_object_id = ? THEN r.b_object_id ELSE r.a_object_id END
+           WHERE r.a_object_id = ? OR r.b_object_id = ? ORDER BY f.family_ip""",
+        (concept_id, concept_id, concept_id),
+    )
+    return [{"concept_ip": row["concept_ip"], "name": row["name"]} for row in rows]
+
+
+def _concept_views(db: sqlite3.Connection, concept_ids) -> list[dict]:
+    """The concepts a result touches, each with its related concepts (the focal-concept rule)."""
+    views = []
+    for concept_id in dict.fromkeys(concept_ids):
+        row = db.execute(_CONCEPT_SELECT + " WHERE object_id = ?", (concept_id,)).fetchone()
+        if row is not None:
+            views.append({
+                "concept_ip": row["concept_ip"], "name": row["name"], "related_concepts": _related(db, concept_id),
+            })
+    return views
+
+
+def _link(db: sqlite3.Connection, first_id: str, second_id: str, revision: int) -> None:
+    if first_id != second_id:
+        db.execute(
+            "INSERT OR IGNORE INTO concept_relations VALUES (?, ?, ?)", (*sorted((first_id, second_id)), revision)
+        )
+
+
+def _transfer_links(db: sqlite3.Connection, source_id: str, target_id: str, revision: int) -> None:
+    neighbours = db.execute(
+        """SELECT CASE WHEN a_object_id = ? THEN b_object_id ELSE a_object_id END FROM concept_relations
+           WHERE a_object_id = ? OR b_object_id = ?""",
+        (source_id, source_id, source_id),
+    ).fetchall()
+    for (neighbour,) in neighbours:
+        _link(db, target_id, neighbour, revision)
+
+
+def _duplicate_names(db: sqlite3.Connection, name: str, concept_id: str) -> list[str]:
+    return [
+        row[0] for row in db.execute(
+            "SELECT family_ip FROM families WHERE name = ? AND object_id != ? ORDER BY family_ip", (name, concept_id)
+        )
+    ]
+
+
+def _note_duplicate_name(db: sqlite3.Connection, result: dict, name: str, concept_id: str) -> None:
+    if duplicates := _duplicate_names(db, name, concept_id):
+        result["duplicate_name_concept_ips"] = duplicates
+        result.setdefault("hints", []).append(RECEIPT_HINTS["duplicate_concept_name"])
+
+
+def _entry_at(db: sqlite3.Connection, concept_ip: str, number: int) -> sqlite3.Row | None:
     return db.execute(
-        _ENTRY_ADDRESSES + "SELECT * FROM addressed WHERE family_ip = ? AND entry_number = ?",
-        (family_ip, number),
+        _ENTRY_ADDRESSES + "SELECT * FROM addressed WHERE concept_ip = ? AND entry_number = ?",
+        (concept_ip, number),
     ).fetchone()
 
 
@@ -68,41 +126,41 @@ def _entry(db: sqlite3.Connection, entry_ip: str) -> sqlite3.Row:
     return row
 
 
-def _family_entries(db: sqlite3.Connection, family_id: str) -> list[sqlite3.Row]:
+def _concept_entries(db: sqlite3.Connection, concept_id: str) -> list[sqlite3.Row]:
     return db.execute(
         _ENTRY_ADDRESSES + "SELECT * FROM addressed WHERE family_object_id = ? ORDER BY entry_number",
-        (family_id,),
+        (concept_id,),
     ).fetchall()
 
 
-def _touch_families(db: sqlite3.Connection, family_ids) -> None:
-    ids = set(family_ids)
+def _touch_concepts(db: sqlite3.Connection, concept_ids) -> None:
+    ids = set(concept_ids)
     if ids:
         db.execute("UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'last_used_seq'")
         db.executemany(
             """UPDATE families SET last_used_seq = (SELECT value FROM meta WHERE key = 'last_used_seq')
                WHERE object_id = ?""",
-            [(family_id,) for family_id in ids],
+            [(concept_id,) for concept_id in ids],
         )
 
 
-def _advance_content(db: sqlite3.Connection, family_ids) -> int:
+def _advance_content(db: sqlite3.Connection, concept_ids) -> int:
     current = metadata(db)
     revision = current["revision"] + 1
     set_meta(db, "revision", revision)
     set_meta(db, "content_generation", current["content_generation"] + 1)
-    _touch_families(db, family_ids)
+    _touch_concepts(db, concept_ids)
     return revision
 
 
 def _reviews(
-    db: sqlite3.Connection, *, family_id: str | None = None, entry_id: str | None = None
+    db: sqlite3.Connection, *, concept_id: str | None = None, entry_id: str | None = None
 ) -> list[dict]:
     condition, params = "", ()
     if entry_id is not None:
         condition, params = "WHERE downstream.object_id = ?", (entry_id,)
-    elif family_id is not None:
-        condition, params = "WHERE downstream.family_object_id = ?", (family_id,)
+    elif concept_id is not None:
+        condition, params = "WHERE downstream.family_object_id = ?", (concept_id,)
     grouped = {}
     for row in db.execute(_REVIEW_SELECT + condition + " ORDER BY downstream.entry_ip, target_ip, r.field", params):
         key = (row["entry_ip"], row["target_ip"])
@@ -122,31 +180,33 @@ def _entry_summary(row: sqlite3.Row, pending_entries: set[str]) -> dict:
     }
 
 
-def _index(db: sqlite3.Connection, expanded_families: list[str] | None = None) -> dict:
+def _index(db: sqlite3.Connection, expanded_concepts: list[str] | None = None) -> dict:
     reviews = _reviews(db)
     pending_entries = {review["entry_ip"] for review in reviews}
-    families = db.execute(
-        """SELECT f.*, COUNT(e.object_id) AS entry_count
+    concepts = db.execute(
+        """SELECT f.object_id, f.family_ip AS concept_ip, f.name, f.topic_description AS understanding,
+                  COUNT(e.object_id) AS entry_count
            FROM families f LEFT JOIN entries e ON e.family_object_id = f.object_id
            GROUP BY f.object_id ORDER BY f.last_used_seq DESC, f.family_ip"""
     ).fetchall()
     expanded = (
-        {row["family_ip"] for row in families[:_DEFAULT_EXPANSION]}
-        if expanded_families is None else set(expanded_families)
+        {row["concept_ip"] for row in concepts[:_DEFAULT_EXPANSION]}
+        if expanded_concepts is None else set(expanded_concepts)
     )
     results = []
-    for family in families:
-        info = {key: family[key] for key in ("family_ip", "topic_description", "entry_count")}
-        if family["family_ip"] in expanded:
+    for concept in concepts:
+        info = {key: concept[key] for key in ("concept_ip", "name", "understanding", "entry_count")}
+        if concept["concept_ip"] in expanded:
+            info["related_concepts"] = _related(db, concept["object_id"])
             info["entries"] = [
-                _entry_summary(row, pending_entries) for row in _family_entries(db, family["object_id"])
+                _entry_summary(row, pending_entries) for row in _concept_entries(db, concept["object_id"])
             ]
         results.append(info)
-    return {"families": results, "pending_reviews": reviews}
+    return {"concepts": results, "pending_reviews": reviews}
 
 
 def _entry_detail(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
-    result = {field: row[field] for field in ("entry_ip", "family_ip", *_CONTENT_FIELDS)}
+    result = {field: row[field] for field in ("entry_ip", "concept_ip", *_CONTENT_FIELDS)}
     entry_id = row["object_id"]
     for name, key in (
         ("outbound_references", "downstream_object_id"),
@@ -159,6 +219,7 @@ def _entry_detail(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
                 (entry_id,),
             )
         ]
+    result["concepts"] = _concept_views(db, [row["family_object_id"]])
     result["pending_reviews"] = _reviews(db, entry_id=entry_id)
     return result
 
@@ -212,16 +273,16 @@ def _search_match(row: sqlite3.Row, terms: list[str]) -> dict | None:
     if len(found) != len(terms):
         return None
     return {
-        **{key: row[key] for key in ("entry_ip", "family_ip", "belief", "confidence")},
+        **{key: row[key] for key in ("entry_ip", "concept_ip", "belief", "confidence")},
         "matched_fields": matching_fields, "fragments": fragments,
     }
 
 
-def _black_ips(db: sqlite3.Connection, family_ip: str) -> set[str]:
+def _black_ips(db: sqlite3.Connection, concept_ip: str) -> set[str]:
     return {
         row[0] for row in db.execute(
             "SELECT DISTINCT pinned_target_ip FROM pending_reviews WHERE level = 'black' AND pinned_target_ip GLOB ?",
-            (family_ip + "-*",),
+            (concept_ip + "-*",),
         )
     }
 
@@ -243,8 +304,8 @@ def _submitted_references(db: sqlite3.Connection, args: dict) -> dict:
         for target_ip, occurrences in counts.items():
             if target_ip == args["entry_ip"]:
                 raise error(codes.SELF_REFERENCE, entry_ip=args["entry_ip"], target_ip=target_ip, field=field)
-            family_ip, _, number = target_ip.rpartition("-")
-            target = _entry_at(db, family_ip, int(number)) if len(number) <= 9 else None
+            concept_ip, _, number = target_ip.rpartition("-")
+            target = _entry_at(db, concept_ip, int(number)) if len(number) <= 9 else None
             if target is None:
                 raise error(codes.REFERENCE_NOT_FOUND, target_ip=target_ip, field=field)
             refs.append((target["object_id"], occurrences))
@@ -366,20 +427,22 @@ def _ack_review(db: sqlite3.Connection, entry: sqlite3.Row, target_ip: str | Non
     )
 
 
-def _insert_family(db: sqlite3.Connection, family_ip: str, topic: str) -> str:
+def _insert_concept(db: sqlite3.Connection, concept_ip: str, name: str, understanding: str) -> str:
     object_id, stamp = uuid4().hex, now()
-    db.execute("INSERT INTO families VALUES (?, ?, ?, 0, ?, ?)", (object_id, family_ip, topic, stamp, stamp))
+    db.execute(
+        "INSERT INTO families VALUES (?, ?, ?, 0, ?, ?, ?)", (object_id, concept_ip, understanding, stamp, stamp, name)
+    )
     return object_id
 
 
-def _check_new_family(db: sqlite3.Connection, family_ip: str) -> None:
-    if db.execute("SELECT 1 FROM families WHERE family_ip = ?", (family_ip,)).fetchone() is not None:
-        raise error(codes.FAMILY_EXISTS, family_ip=family_ip)
+def _check_new_concept(db: sqlite3.Connection, concept_ip: str) -> None:
+    if db.execute("SELECT 1 FROM families WHERE family_ip = ?", (concept_ip,)).fetchone() is not None:
+        raise error(codes.CONCEPT_EXISTS, concept_ip=concept_ip)
 
 
 def _preflight_destinations(
     db: sqlite3.Connection, destination: str, entries: list[sqlite3.Row],
-    numbers: dict[str, int], new_family: bool,
+    numbers: dict[str, int], new_concept: bool,
 ) -> None:
     by_destination = defaultdict(list)
     moving_ids = {row["object_id"] for row in entries}
@@ -398,7 +461,7 @@ def _preflight_destinations(
             if blocked:
                 conflicts.append({"kind": kind, "destination_ip": target_ip, "source_entry_ips": sources})
         black_ips.discard(target_ip)
-    if new_family:
+    if new_concept:
         conflicts.extend(
             {"kind": "black_locked", "destination_ip": ip, "source_entry_ips": []} for ip in sorted(black_ips)
         )
@@ -448,29 +511,32 @@ def _plan_rewrites(db: sqlite3.Connection, mapping: dict, moved_ids: set[str]) -
     return rewrites, notices
 
 
-def _relocate(db: sqlite3.Connection, args: dict) -> tuple[dict, set[str], bool]:
+def _relocate(db: sqlite3.Connection, args: dict, revision: int) -> tuple[dict, set[str], list[str], bool]:
+    """Move entries between addresses; return (details, touched ids, focal ids, changed)."""
     action = args["action"]
-    new_family = action in ("rename", "split")
-    destination = args["new_family_ip" if new_family else "target_family_ip"]
+    new_concept = action in ("readdress", "differentiate")
+    destination = args["new_concept_ip" if new_concept else "target_concept_ip"]
     if action == "move_entry":
         moving = [_entry(db, args["entry_ip"])]
-        source = _family(db, moving[0]["family_ip"])
+        source = _concept(db, moving[0]["concept_ip"])
         overrides = (
             {args["entry_ip"]: args["target_entry_number"]} if "target_entry_number" in args else {}
         )
     else:
-        source = _family(db, args["family_ip"])
-        if source["family_ip"] == destination:
-            raise error(codes.INVALID_RELOCATION, family_ip=destination, action=action)
-        source_entries = _family_entries(db, source["object_id"])
+        source = _concept(db, args["concept_ip"])
+        if source["concept_ip"] == destination:
+            raise error(codes.INVALID_RELOCATION, concept_ip=destination, action=action)
+        source_entries = _concept_entries(db, source["object_id"])
         overrides = args.get("entry_number_map", {})
-        allowed = set(args["entry_ips"]) if action == "split" else {row["entry_ip"] for row in source_entries}
+        allowed = (
+            set(args["entry_ips"]) if action == "differentiate" else {row["entry_ip"] for row in source_entries}
+        )
         if extra := sorted(overrides.keys() - allowed):
             raise error(codes.INVALID_RELOCATION, entry_ips=extra)
-        if action == "split":
+        if action == "differentiate":
             for ip in args["entry_ips"]:
-                if validate_entry_ip(ip)[0] != source["family_ip"]:
-                    raise error(codes.INVALID_RELOCATION, entry_ip=ip, family_ip=source["family_ip"])
+                if validate_entry_ip(ip)[0] != source["concept_ip"]:
+                    raise error(codes.INVALID_RELOCATION, entry_ip=ip, concept_ip=source["concept_ip"])
             if missing := sorted(allowed - {row["entry_ip"] for row in source_entries}):
                 raise error(codes.ENTRY_NOT_FOUND, entry_ip=missing[0])
         moving = [row for row in source_entries if row["entry_ip"] in allowed]
@@ -481,17 +547,17 @@ def _relocate(db: sqlite3.Connection, args: dict) -> tuple[dict, set[str], bool]
         for row in moving
     }
     moved_ids = {row["object_id"] for row in moving}
-    target_id = source_id if action == "rename" else None
-    if new_family:
-        _check_new_family(db, destination)
+    target_id = source_id if action == "readdress" else None
+    if new_concept:
+        _check_new_concept(db, destination)
         count = len(moving)
     else:
-        target_id = _family(db, destination)["object_id"]
-        existing = _family_entries(db, target_id)
+        target_id = _concept(db, destination)["object_id"]
+        existing = _concept_entries(db, target_id)
         count = len(moving) + sum(row["object_id"] not in moved_ids for row in existing)
-    _preflight_destinations(db, destination, moving, numbers, new_family)
+    _preflight_destinations(db, destination, moving, numbers, new_concept)
     if count > _CAPACITY:
-        raise error(codes.FAMILY_FULL, family_ip=destination)
+        raise error(codes.CONCEPT_FULL, concept_ip=destination)
 
     mapping = {}
     for row in moving:
@@ -501,23 +567,25 @@ def _relocate(db: sqlite3.Connection, args: dict) -> tuple[dict, set[str], bool]
             mapping[row["object_id"]] = (old_ip, new_ip)
     result = {"address_mappings": [{"from": old, "to": new} for old, new in mapping.values()]}
     if action == "move_entry" and not mapping:
-        return result, set(), False
+        return result, set(), [target_id], False
 
     rewrites, notices = _plan_rewrites(db, mapping, moved_ids)
     stamp = now()
-    if action == "rename":
+    if action == "readdress":
         db.execute(
             "UPDATE families SET family_ip = ?, updated_at = ? WHERE object_id = ?",
             (destination, stamp, source_id),
         )
     else:
-        if action == "split":
-            target_id = _insert_family(db, destination, args["topic_description"])
+        if action == "differentiate":
+            target_id = _insert_concept(db, destination, args["name"], args["understanding"])
+            _link(db, source_id, target_id, revision)
         db.executemany(
             "UPDATE entries SET family_object_id = ?, entry_number = ?, updated_at = ? WHERE object_id = ?",
             [(target_id, numbers[row["entry_ip"]], stamp, row["object_id"]) for row in moving],
         )
         if action == "merge":
+            _transfer_links(db, source_id, target_id, revision)
             db.execute("DELETE FROM families WHERE object_id = ?", (source_id,))
 
     for object_id, field, rewritten in rewrites:
@@ -525,7 +593,20 @@ def _relocate(db: sqlite3.Connection, args: dict) -> tuple[dict, set[str], bool]
     if notices:
         result["auto_rewritten_references"] = notices
         result["auto_rewrite_notice"] = AUTO_REWRITE_NOTICE
-    return result, {target_id} if action == "merge" else {source_id, target_id}, True
+    focal = {
+        "readdress": [source_id], "move_entry": [target_id], "merge": [target_id],
+        "differentiate": [source_id, target_id],
+    }[action]
+    touched = {target_id} if action == "merge" else {source_id, target_id}
+    return result, touched, focal, True
+
+
+def _retained_notice(retained: list[str], changes: dict) -> str:
+    if len(retained) == 2 and len(changes) == 1:
+        return RETAINED_FIELDS_NOTICE
+    kept = " and ".join(retained)
+    verb, pronoun = ("is", "it still fits") if len(retained) == 1 else ("are", "they still fit")
+    return f"belief changed; your existing {kept} {verb} kept unchanged. Check that {pronoun} the new belief."
 
 
 class LibraryEngine:
@@ -533,28 +614,29 @@ class LibraryEngine:
         self.db_path = Path(db_path)
         self.library_id = library_id
 
-    def view_index(self, expanded_families: list[str] | None = None) -> dict:
-        args = {} if expanded_families is None else {"expanded_families": expanded_families}
+    def view_index(self, expanded_concepts: list[str] | None = None) -> dict:
+        args = {} if expanded_concepts is None else {"expanded_concepts": expanded_concepts}
         validate_tool_args("view_index", args)
         with transaction(self.db_path) as db:
             identity = metadata(db)
             return {
                 "library_id": identity["library_id"], "library_name": identity["library_name"],
-                **_index(db, expanded_families),
+                **_index(db, expanded_concepts),
             }
 
-    def query_family(self, family_ip: str) -> dict:
-        validate_tool_args("query_family", {"family_ip": family_ip})
+    def query_concept(self, concept_ip: str) -> dict:
+        validate_tool_args("query_concept", {"concept_ip": concept_ip})
         with transaction(self.db_path, write=True) as db:
-            family = _family(db, family_ip)
-            family_id = family["object_id"]
-            reviews = _reviews(db, family_id=family_id)
+            concept = _concept(db, concept_ip)
+            concept_id = concept["object_id"]
+            reviews = _reviews(db, concept_id=concept_id)
             pending_entries = {review["entry_ip"] for review in reviews}
-            entries = [_entry_summary(row, pending_entries) for row in _family_entries(db, family_id)]
-            _touch_families(db, [family_id])
+            entries = [_entry_summary(row, pending_entries) for row in _concept_entries(db, concept_id)]
+            _touch_concepts(db, [concept_id])
             return {
-                "family_ip": family_ip, "topic_description": family["topic_description"],
-                "entry_count": len(entries), "entries": entries, "pending_reviews": reviews,
+                "concept_ip": concept_ip, "name": concept["name"], "understanding": concept["understanding"],
+                "entry_count": len(entries), "related_concepts": _related(db, concept_id),
+                "entries": entries, "pending_reviews": reviews,
             }
 
     def query_entry(self, entry_ip: str) -> dict:
@@ -562,26 +644,26 @@ class LibraryEngine:
         with transaction(self.db_path, write=True) as db:
             row = _entry(db, entry_ip)
             result = _entry_detail(db, row)
-            _touch_families(db, [row["family_object_id"]])
+            _touch_concepts(db, [row["family_object_id"]])
             return result
 
     def search_entries(
-        self, query: str, mode: str = "literal", family_ip: str | None = None,
+        self, query: str, mode: str = "literal", concept_ip: str | None = None,
         entry_ip: str | None = None, cursor: str | None = None, limit: int = 5,
     ) -> dict:
         args = {
             "query": query, "mode": mode, "limit": limit,
-            **{key: value for key, value in (("family_ip", family_ip), ("entry_ip", entry_ip), ("cursor", cursor))
+            **{key: value for key, value in (("concept_ip", concept_ip), ("entry_ip", entry_ip), ("cursor", cursor))
                if value is not None},
         }
         validate_tool_args("search_entries", args)
         normalized = query.translate(_ASCII_CASE)
         terms = [normalized] if mode == "literal" else sorted(set(normalized.split()))
-        query_binding = [mode, terms, family_ip, entry_ip, limit]
+        query_binding = [mode, terms, concept_ip, entry_ip, limit]
         constraints, params = [], []
-        if family_ip is not None:
-            constraints.append("family_ip = ?")
-            params.append(family_ip)
+        if concept_ip is not None:
+            constraints.append("concept_ip = ?")
+            params.append(concept_ip)
         if entry_ip is not None:
             constraints.append("entry_ip = ?")
             params.append(entry_ip)
@@ -591,10 +673,11 @@ class LibraryEngine:
             binding = [self.library_id, query_binding, generation]
             offset = _decode_cursor(cursor, binding) if cursor is not None else 0
             rows = db.execute(
-                _ENTRY_ADDRESSES + "SELECT * FROM addressed" + where + " ORDER BY family_ip, entry_number",
+                _ENTRY_ADDRESSES + "SELECT * FROM addressed" + where + " ORDER BY concept_ip, entry_number",
                 params,
             )
-            results = []
+            results, concept_ids = [], []
+            next_cursor = None
             skipped = 0
             for row in rows:
                 match = _search_match(row, terms)
@@ -604,9 +687,11 @@ class LibraryEngine:
                     skipped += 1
                     continue
                 if len(results) == limit:
-                    return {"results": results, "cursor": _encode_cursor(binding, offset + limit)}
+                    next_cursor = _encode_cursor(binding, offset + limit)
+                    break
                 results.append(match)
-            return {"results": results, "cursor": None}
+                concept_ids.append(row["family_object_id"])
+            return {"results": results, "concepts": _concept_views(db, concept_ids), "cursor": next_cursor}
 
     def _mutate(self, tool: str, args: dict, actor: str, apply) -> dict:
         validate_tool_args(tool, args)
@@ -632,11 +717,11 @@ class LibraryEngine:
         revision = metadata(db)["revision"]
         result = {"entry_ip": entry_ip, "status": action, "revision": revision}
         if action == "create":
-            family_ip, number = validate_entry_ip(entry_ip)
-            family_id = _family(db, family_ip)["object_id"]
-            if len(_family_entries(db, family_id)) >= _CAPACITY:
-                raise error(codes.FAMILY_FULL, family_ip=family_ip)
-            if _entry_at(db, family_ip, number) is not None:
+            concept_ip, number = validate_entry_ip(entry_ip)
+            concept_id = _concept(db, concept_ip)["object_id"]
+            if len(_concept_entries(db, concept_id)) >= _CAPACITY:
+                raise error(codes.CONCEPT_FULL, concept_ip=concept_ip)
+            if _entry_at(db, concept_ip, number) is not None:
                 raise error(codes.ADDRESS_OCCUPIED, entry_ip=entry_ip)
             if _is_locked(db, entry_ip):
                 raise error(codes.BLACK_IP_LOCKED, entry_ip=entry_ip)
@@ -645,22 +730,24 @@ class LibraryEngine:
             stamp, entry_id = now(), uuid4().hex
             db.execute(
                 "INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (entry_id, family_id, number, *(args[field] for field in _CONTENT_FIELDS), stamp, stamp),
+                (entry_id, concept_id, number, *(args[field] for field in _CONTENT_FIELDS), stamp, stamp),
             )
             _replace_submitted_references(db, entry_id, references)
             result.update(
-                revision=_advance_content(db, [family_id]),
+                revision=_advance_content(db, [concept_id]),
                 field_lengths={field: len(args[field]) for field in _PROSE_FIELDS},
                 references=_write_reference_summary(db, entry_id), affected_references=[],
+                concepts=_concept_views(db, [concept_id]),
             )
             return result, True
 
         entry = _entry(db, entry_ip)
         entry_id = entry["object_id"]
-        family_id = entry["family_object_id"]
+        concept_id = entry["family_object_id"]
         if action == "delete":
             result["affected_references"] = _delete_entries(db, {entry_id})
-            result["revision"] = _advance_content(db, [family_id])
+            result["revision"] = _advance_content(db, [concept_id])
+            result["concepts"] = _concept_views(db, [concept_id])
             return result, True
         if action == "ack_review":
             _ack_review(db, entry, args.get("target_ip"))
@@ -678,59 +765,79 @@ class LibraryEngine:
             _replace_submitted_references(db, entry_id, references)
             _clear_updated_entry_reviews(db, entry_id)
             affected = _propagate(db, {entry_id}, deleted=False)
-            result["revision"] = _advance_content(db, [family_id])
+            result["revision"] = _advance_content(db, [concept_id])
             if "belief" in changes:
                 retained = [field for field in ("explanation", "evidence_chain") if field not in args]
                 if retained:
                     result["retained_fields"] = retained
-                    result["retained_fields_notice"] = (
-                        RETAINED_FIELDS_NOTICE
-                        if len(retained) == 2 and len(changes) == 1
-                        else f"本次修改了 belief，原有 {' 与 '.join(retained)} 已原样保留，请确认其与新信条仍一致。"
-                    )
+                    result["retained_fields_notice"] = _retained_notice(retained, changes)
         result.update(
             field_lengths={field: len(args.get(field, entry[field])) for field in _PROSE_FIELDS},
             references=_write_reference_summary(db, entry_id), affected_references=affected,
+            concepts=_concept_views(db, [concept_id]),
         )
         return result, bool(changes)
 
-    def manage_family(self, action: str | None = None, *, actor: str = "ai", **fields) -> dict:
-        return self._mutate("manage_family", {"action": action, **fields}, actor, self._manage_family)
+    def manage_concept(self, action: str | None = None, *, actor: str = "ai", **fields) -> dict:
+        return self._mutate("manage_concept", {"action": action, **fields}, actor, self._manage_concept)
 
-    def _manage_family(self, db: sqlite3.Connection, args: dict) -> tuple[dict, bool]:
+    def _manage_concept(self, db: sqlite3.Connection, args: dict) -> tuple[dict, bool]:
         action = args["action"]
-        result = {"action": action, "revision": metadata(db)["revision"]}
+        revision = metadata(db)["revision"]
+        result = {"action": action, "revision": revision}
         if action == "create":
-            ip = args["family_ip"]
-            _check_new_family(db, ip)
+            ip = args["concept_ip"]
+            _check_new_concept(db, ip)
             if locked := _black_ips(db, ip):
-                raise error(codes.BLACK_IP_LOCKED, family_ip=ip, locked_ips=sorted(locked))
-            families = {_insert_family(db, ip, args["topic_description"])}
-        elif action == "update_topic":
-            family = _family(db, args["family_ip"])
-            if args["topic_description"] == family["topic_description"]:
+                raise error(codes.BLACK_IP_LOCKED, concept_ip=ip, locked_ips=sorted(locked))
+            concept_id = _insert_concept(db, ip, args["name"], args["understanding"])
+            touched, focal = {concept_id}, [concept_id]
+            _note_duplicate_name(db, result, args["name"], concept_id)
+        elif action == "update":
+            concept = _concept(db, args["concept_ip"])
+            concept_id = concept["object_id"]
+            columns = {"name": "name", "understanding": "topic_description"}
+            changes = {field: args[field] for field in columns if field in args and args[field] != concept[field]}
+            focal = [concept_id]
+            if not changes:
+                result["concepts"] = _concept_views(db, focal)
                 return result, False
-            family_id = family["object_id"]
+            assignments = ", ".join(f"{columns[field]} = ?" for field in changes)
             db.execute(
-                "UPDATE families SET topic_description = ?, updated_at = ? WHERE object_id = ?",
-                (args["topic_description"], now(), family_id),
+                f"UPDATE families SET {assignments}, updated_at = ? WHERE object_id = ?",
+                (*changes.values(), now(), concept_id),
             )
-            families = {family_id}
+            touched = {concept_id}
+            if "name" in changes:
+                _note_duplicate_name(db, result, changes["name"], concept_id)
         elif action == "delete":
-            family = _family(db, args["family_ip"])
-            family_id = family["object_id"]
-            entries = _family_entries(db, family_id)
+            concept = _concept(db, args["concept_ip"])
+            concept_id = concept["object_id"]
+            entries = _concept_entries(db, concept_id)
             if entries and not args.get("cascade", False):
-                raise error(codes.FAMILY_NOT_EMPTY, family_ip=args["family_ip"])
+                raise error(codes.CONCEPT_NOT_EMPTY, concept_ip=args["concept_ip"])
             result["affected_references"] = _delete_entries(db, {row["object_id"] for row in entries})
-            db.execute("DELETE FROM families WHERE object_id = ?", (family_id,))
-            families = set()
+            result["lost_related_concepts"] = _related(db, concept_id)
+            db.execute("DELETE FROM families WHERE object_id = ?", (concept_id,))
+            touched, focal = set(), []
         else:
-            details, families, changed = _relocate(db, args)
+            details, touched, focal, changed = _relocate(db, args, revision + 1)
             result.update(details)
             if not changed:
+                result["concepts"] = _concept_views(db, focal)
                 return result, False
-        result["revision"] = _advance_content(db, families)
+            if action == "differentiate":
+                _note_duplicate_name(db, result, args["name"], focal[1])
+                result.setdefault("hints", []).insert(0, RECEIPT_HINTS["differentiate"].format(
+                    new_concept_ip=args["new_concept_ip"], concept_ip=args["concept_ip"],
+                ))
+            elif action == "merge":
+                result.setdefault("hints", []).insert(0, RECEIPT_HINTS["merge"].format(
+                    concept_ip=args["concept_ip"], target_concept_ip=args["target_concept_ip"],
+                ))
+        result["revision"] = _advance_content(db, touched)
+        if focal:
+            result["concepts"] = _concept_views(db, focal)
         return result, True
 
     def get_current_pending_reviews_reminder(self) -> list[dict]:
@@ -747,10 +854,10 @@ class LibraryEngine:
             return _entry_detail(db, _entry(db, entry_ip))
 
     def admin_search(
-        self, query: str, mode: str = "literal", family_ip: str | None = None,
+        self, query: str, mode: str = "literal", concept_ip: str | None = None,
         entry_ip: str | None = None, cursor: str | None = None, limit: int = 5,
     ) -> dict:
-        return self.search_entries(query, mode=mode, family_ip=family_ip, entry_ip=entry_ip, cursor=cursor, limit=limit)
+        return self.search_entries(query, mode=mode, concept_ip=concept_ip, entry_ip=entry_ip, cursor=cursor, limit=limit)
 
     def admin_log(self, limit: int = 50) -> list[dict]:
         if type(limit) is not int or not 1 <= limit <= 2**63 - 1:

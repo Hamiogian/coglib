@@ -7,7 +7,7 @@ import re
 from .contract import error
 from .errors import INVALID_ARGUMENT
 
-_FAMILY_IP = re.compile(r"[A-Z]+\Z")
+_CONCEPT_IP = re.compile(r"[A-Z]+\Z")
 _ENTRY_IP = re.compile(r"([A-Z]+)-([1-9][0-9]{0,8})\Z")
 REFERENCE_PATTERN = re.compile(r"(?<![A-Za-z0-9_])@([A-Z]+-[1-9][0-9]*)(?![A-Za-z0-9_-])")
 
@@ -19,9 +19,9 @@ class RefSpan:
     target_ip: str
 
 
-def validate_family_ip(s: str) -> str:
-    if not isinstance(s, str) or _FAMILY_IP.match(s) is None:
-        raise error(INVALID_ARGUMENT, field="family_ip")
+def validate_concept_ip(s: str) -> str:
+    if not isinstance(s, str) or _CONCEPT_IP.match(s) is None:
+        raise error(INVALID_ARGUMENT, field="concept_ip")
     return s
 
 

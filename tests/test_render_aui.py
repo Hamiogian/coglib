@@ -1,4 +1,4 @@
-"""Acceptance §VIII.9: MCP tool text views."""
+"""Acceptance §VIII.9: MCP tool text views (the v2 English AUI)."""
 
 from copy import deepcopy
 import json
@@ -17,14 +17,18 @@ GREY = {
     "entry_ip": "A-1", "fields": ["evidence_chain"], "target_ip": "NEW-1",
     "event": "updated", "level": "grey",
 }
-BLACK_ALERT = (
-    '<coglib:review_alert black="1" grey="0">\n'
-    "- [黑色断链] A-1（belief、explanation）引用的 @OLD-1 已删除，请清理正文死引用或删除该条\n"
-    "</coglib:review_alert>"
+BLACK_LINE = (
+    "- [black] A-1 (belief, explanation) references @OLD-1, which was deleted: "
+    "remove the dead reference or delete the entry"
 )
+GREY_LINE = "- [grey] A-1 (evidence_chain) references @NEW-1, which was revised: check it, then update or ack_review"
+BLACK_ALERT = f'<coglib:review_alert black="1" grey="0">\n{BLACK_LINE}\n</coglib:review_alert>'
+RELATED = [{"concept_ip": "B", "name": "样本"}, {"concept_ip": "Z", "name": "Other"}]
 
 
 class RenderTests(unittest.TestCase):
+    maxDiff = None
+
     def assert_render(self, name, payload, expected, *, is_error=False):
         before = deepcopy(payload)
         self.assertEqual(render_tool_result(name, payload, is_error=is_error), expected)
@@ -32,279 +36,363 @@ class RenderTests(unittest.TestCase):
 
     def test_view_index_empty_and_unnamed(self):
         self.assert_render(
-            "view_index", {"library_id": "L-1", "library_name": None, "families": [], "pending_reviews": []},
+            "view_index", {"library_id": "L-1", "library_name": None, "concepts": [], "pending_reviews": []},
             dedent("""\
-                <coglib:self_beliefs view="index" id="L-1" name="未命名">
-                当前认知库尚无知识族，可用 manage_family 创建主题族后开始沉淀认识。
-                </coglib:self_beliefs>"""),
+                <coglib:beliefs view="index" library="unnamed" id="L-1">
+                # Cognitive library unnamed (L-1)
+                This library has no concepts yet. Create one with manage_concept to start.
+                </coglib:beliefs>"""),
         )
 
-    def test_view_index_expands_and_folds_families_with_review(self):
-        empty = {"family_ip": "Z", "topic_description": "其他", "entry_count": 0, "entries": []}
-        folded = {"family_ip": "B", "topic_description": "样本", "entry_count": 2}
+    def test_view_index_expands_and_folds_concepts_with_related_and_review(self):
+        empty = {"concept_ip": "Z", "name": "Other", "understanding": "其他", "entry_count": 0,
+                 "related_concepts": [], "entries": []}
+        folded = {"concept_ip": "B", "name": "样本", "understanding": "样本库", "entry_count": 1}
         expanded = {
-            "family_ip": "A", "topic_description": "方法", "entry_count": 2,
+            "concept_ip": "A", "name": "方法论", "understanding": "方法", "entry_count": 2,
+            "related_concepts": RELATED,
             "entries": [
-                {"entry_ip": "A-1", "confidence": "高", "belief": "记录反例", "has_pending_reviews": True},
-                {"entry_ip": "A-2", "confidence": "低", "belief": "补充样本", "has_pending_reviews": False},
+                {"entry_ip": "A-1", "confidence": "high", "belief": "记录反例", "has_pending_reviews": True},
+                {"entry_ip": "A-2", "confidence": "low", "belief": "补充样本", "has_pending_reviews": False},
             ],
         }
         payload = {
-            "library_id": "L-1", "library_name": "观察主体", "families": [folded, expanded, empty],
+            "library_id": "L-1", "library_name": "知衡", "concepts": [folded, expanded, empty],
             "pending_reviews": [BLACK],
         }
         expected = dedent("""\
-            <coglib:self_beliefs view="index" id="L-1" name="观察主体">
-            # 认知索引（共 3 族：展开 2 族，折叠 1 族）
+            <coglib:beliefs view="index" library="知衡" id="L-1">
+            # Cognitive library 知衡 (L-1) — 3 concepts: 2 expanded, 1 folded
 
-            ## A (2) — 方法
-            - A-1 [高] [待复核]：记录反例
-            - A-2 [低]：补充样本
+            ## A — 方法论 (2 entries)
+            understanding: 方法
+            related: B (样本), Z (Other)
+            - A-1 [high] [pending review]: 记录反例
+            - A-2 [low]: 补充样本
 
-            ## Z (0) — 其他
-            （空族）
+            ## Z — Other (0 entries)
+            understanding: 其他
+            (no entries)
 
-            ## 折叠族（按需用 search_entries 或 query_family 读取）
-            - B (2) — 样本
-            </coglib:self_beliefs>""")
-        self.assert_render("view_index", payload, f"{expected}\n\n{BLACK_ALERT}")
-        self.assertNotIn("has_pending_reviews", render_tool_result("view_index", payload))
+            ## Folded concepts (read with query_concept or search_entries)
+            - B — 样本 (1 entry): 样本库
+            </coglib:beliefs>
+
+            """) + BLACK_ALERT
+        self.assert_render("view_index", payload, expected)
 
     def test_view_index_character_savings(self):
-        families = [
+        concepts = [
             {
-                "family_ip": ip, "entry_count": 8, "topic_description": "样本与反例",
+                "concept_ip": ip, "name": f"name {ip}", "entry_count": 8, "understanding": "样本与反例",
+                "related_concepts": [],
                 "entries": [
-                    {"entry_ip": f"{ip}-{n}", "confidence": "中", "belief": "需要单独检查反例。",
+                    {"entry_ip": f"{ip}-{n}", "confidence": "medium", "belief": "需要单独检查反例。",
                      "has_pending_reviews": False}
                     for n in range(1, 9)
                 ],
             }
             for ip in "ABC"
         ]
-        payload = {"library_id": "L-1", "library_name": "主体", "families": families, "pending_reviews": []}
+        payload = {"library_id": "L-1", "library_name": "主体", "concepts": concepts, "pending_reviews": []}
         rendered = render_tool_result("view_index", payload)
         raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         self.assertLess(len(rendered), len(raw) * 0.6)
         self.assertEqual(rendered.count("需要单独检查反例。"), 24)
         self.assertNotIn("<coglib:review_alert", rendered)
+        self.assertNotIn("related:", rendered)
 
     def test_view_index_attribute_escaping(self):
-        payload = {"library_id": "L-1", "library_name": '主"体\r\n甲\r乙\n丙', "families": []}
+        payload = {"library_id": "L-1", "library_name": '主"体\r\n甲\r乙\n丙', "concepts": []}
         lines = render_tool_result("view_index", payload).splitlines()
-        self.assertEqual(lines[0], """<coglib:self_beliefs view="index" id="L-1" name="主'体 甲 乙 丙">""")
-        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0], """<coglib:beliefs view="index" library="主'体 甲 乙 丙" id="L-1">""")
+        self.assertEqual(lines[1], '# Cognitive library 主"体 甲 乙 丙 (L-1)')
+        self.assertEqual(len(lines), 4)
         self.assertEqual(payload["library_name"], '主"体\r\n甲\r乙\n丙')
 
-    def test_query_family_normal_empty_and_pending_reviews(self):
-        family = {"family_ip": "A", "entry_count": 1, "topic_description": "方法", "entries": [
-            {"entry_ip": "A-1", "confidence": "高", "belief": "记录反例"},
-        ], "pending_reviews": []}
-        expected = (
-            '<coglib:self_beliefs view="family" family="A" count="1">\n'
-            "## A (1) — 方法\n- A-1 [高]：记录反例\n</coglib:self_beliefs>"
-        )
-        self.assert_render("query_family", family, expected)
-        self.assert_render("query_family", family | {"entry_count": 0, "entries": []}, (
-            '<coglib:self_beliefs view="family" family="A" count="0">\n'
-            "## A (0) — 方法\n（空族）\n</coglib:self_beliefs>"
-        ))
-        pending = family | {"entries": [family["entries"][0] | {"has_pending_reviews": True}], "pending_reviews": [BLACK]}
-        self.assert_render("query_family", pending, f"{expected.replace('[高]', '[高] [待复核]')}\n\n{BLACK_ALERT}")
-
-    def test_query_entry_preserves_prose_and_reference_relationships(self):
-        payload = {
-            "entry_ip": "A-1", "family_ip": "A", "confidence": "高", "belief": "记录反例",
-            "explanation": "第一行\n第二行", "evidence_chain": "记录一\n\n记录二",
+    def test_query_concept_normal_empty_and_pending_reviews(self):
+        concept = {
+            "concept_ip": "A", "name": "Method", "understanding": "How I test claims.", "entry_count": 1,
+            "related_concepts": RELATED[:1],
+            "entries": [{"entry_ip": "A-1", "confidence": "medium", "belief": "Look for counterexamples.",
+                         "has_pending_reviews": False}],
+            "pending_reviews": [GREY],
         }
-        prose = dedent("""\
-            <coglib:self_beliefs view="entry" entry="A-1" family="A" confidence="高">
-            信条：记录反例
+        self.assert_render("query_concept", concept, dedent("""\
+            <coglib:beliefs view="concept" concept="A" count="1">
+            ## A — Method (1 entry)
+            understanding: How I test claims.
+            related: B (样本)
+            - A-1 [medium]: Look for counterexamples.
+            </coglib:beliefs>
 
-            解说：
+            <coglib:review_alert black="0" grey="1">
+            """) + GREY_LINE + "\n</coglib:review_alert>")
+        empty = concept | {"entry_count": 0, "entries": [], "related_concepts": [], "pending_reviews": []}
+        self.assert_render("query_concept", empty, dedent("""\
+            <coglib:beliefs view="concept" concept="A" count="0">
+            ## A — Method (0 entries)
+            understanding: How I test claims.
+            (no entries)
+            </coglib:beliefs>"""))
+
+    def test_query_entry_preserves_prose_references_and_focal_concept(self):
+        payload = {
+            "entry_ip": "A-1", "concept_ip": "A", "belief": "信念", "confidence": "high",
+            "explanation": "第一行\n第二行", "evidence_chain": "index: x.md",
+            "outbound_references": [
+                {"entry_ip": "A-1", "target_ip": "B-1", "field": "belief", "occurrences": 1, "status": "live"},
+                {"entry_ip": "A-1", "target_ip": "OLD-1", "field": "explanation", "occurrences": 2, "status": "black"},
+            ],
+            "inbound_references": [
+                {"entry_ip": "C-1", "target_ip": "A-1", "field": "evidence_chain", "occurrences": 3, "status": "live"},
+            ],
+            "concepts": [{"concept_ip": "A", "name": "方法论", "related_concepts": RELATED}],
+            "pending_reviews": [BLACK],
+        }
+        self.assert_render("query_entry", payload, dedent("""\
+            <coglib:beliefs view="entry" entry="A-1" concept="A" confidence="high">
+            belief: 信念
+
+            explanation:
             第一行
             第二行
 
-            证据链：
-            记录一
+            evidence_chain:
+            index: x.md
 
-            记录二""")
-        self.assert_render("query_entry", payload, f"{prose}\n</coglib:self_beliefs>")
-        payload.update(
-            outbound_references=[
-                {"entry_ip": "A-1", "target_ip": "NEW-1", "field": "belief", "occurrences": 1, "status": "live"},
-                {"entry_ip": "A-1", "target_ip": "OLD-1", "field": "explanation", "occurrences": 2, "status": "black"},
-            ],
-            inbound_references=[
-                {"entry_ip": "B-1", "target_ip": "A-1", "field": "evidence_chain", "occurrences": 3, "status": "live"},
-                {"entry_ip": "B-2", "target_ip": "A-1", "field": "belief", "occurrences": 1, "status": "live"},
-            ],
-            pending_reviews=[BLACK],
-        )
-        self.assert_render(
-            "query_entry", payload,
-            f"{prose}\n\n引用关系：\n"
-            "- 依赖上游：@NEW-1（belief）、@OLD-1（explanation·断链×2）\n"
-            "- 被下游引用：B-1（evidence_chain×3）、B-2（belief）\n"
-            f"</coglib:self_beliefs>\n\n{BLACK_ALERT}",
-        )
+            references:
+            - depends on: @B-1 (belief), @OLD-1 (explanation, broken ×2)
+            - referenced by: C-1 (evidence_chain ×3)
+
+            concept A — 方法论
+              related: B (样本), Z (Other)
+            </coglib:beliefs>
+
+            """) + BLACK_ALERT)
+        bare = payload | {"outbound_references": [], "inbound_references": [], "pending_reviews": [],
+                          "concepts": [{"concept_ip": "A", "name": "方法论", "related_concepts": []}]}
+        rendered = render_tool_result("query_entry", bare)
+        self.assertNotIn("references:", rendered)
+        self.assertNotIn("related:", rendered)
+        self.assertIn("concept A — 方法论\n</coglib:beliefs>", rendered)
 
     def test_search_entries_empty(self):
-        self.assert_render("search_entries", {"results": [], "cursor": None}, (
-            '<coglib:self_beliefs view="search" results="0">\n未命中匹配条目。\n</coglib:self_beliefs>'
-        ))
+        self.assert_render("search_entries", {"results": [], "concepts": [], "cursor": None}, dedent("""\
+            <coglib:beliefs view="search" results="0">
+            No matching entries.
+            </coglib:beliefs>"""))
 
-    def test_search_entries_snippets_fragments_and_cursor(self):
-        cursor = "signed+/opaque_游标=="
-        items = [
-            {"entry_ip": "A-1", "family_ip": "A", "confidence": "高", "belief": "完整信条",
-             "matched_fields": ["belief", "explanation"], "snippets": [{"field": "explanation", "text": "…样本…"}]},
-            {"entry_ip": "B-2", "family_ip": "B", "confidence": "低", "belief": "待验证",
-             "matched_fields": ["evidence_chain"],
-             "fragments": [{"field": "evidence_chain", "text": "记录索引"}]},
-        ]
-        self.assert_render("search_entries", {"results": items, "cursor": cursor}, dedent(f"""\
-            <coglib:self_beliefs view="search" results="2" has_more="true">
-            1. A-1 [高]（族 A，命中：belief、explanation）
-               信条：完整信条
-               片段：[explanation] …样本…
+    def test_search_entries_fragments_concepts_and_cursor(self):
+        payload = {
+            "results": [
+                {"entry_ip": "A-1", "concept_ip": "A", "belief": "First", "confidence": "high",
+                 "matched_fields": ["belief", "explanation"],
+                 "fragments": [{"field": "explanation", "text": "…needle…"}]},
+                {"entry_ip": "B-2", "concept_ip": "B", "belief": "Second", "confidence": "low",
+                 "matched_fields": ["name"], "fragments": []},
+            ],
+            "concepts": [
+                {"concept_ip": "A", "name": "Alpha", "related_concepts": [{"concept_ip": "B", "name": "Beta"}]},
+                {"concept_ip": "B", "name": "Beta", "related_concepts": []},
+            ],
+            "cursor": "CURSOR",
+        }
+        self.assert_render("search_entries", payload, dedent("""\
+            <coglib:beliefs view="search" results="2" has_more="true">
+            1. A-1 [high] (concept A; matched: belief, explanation)
+               belief: First
+               fragment [explanation]: …needle…
 
-            2. B-2 [低]（族 B，命中：evidence_chain）
-               信条：待验证
-               片段：[evidence_chain] 记录索引
+            2. B-2 [low] (concept B; matched: name)
+               belief: Second
 
-            下一页游标：{cursor}
-            </coglib:self_beliefs>"""))
+            concepts in these results:
+            - A — Alpha; related: B (Beta)
+            - B — Beta
+
+            next page cursor: CURSOR
+            </coglib:beliefs>"""))
 
     def test_coglib_guide(self):
         payload = contract.build_guide_payload()
-        example = payload["epistemic_example"]
         rendered = render_tool_result("coglib_guide", payload)
-        prose, arguments = rendered.split(f"工具：{example['tool']}\n", 1)
-        self.assertEqual(
-            prose,
-            f"# coglib 指南（v1.2.0）\n\n{payload['initialize_instructions']}\n\n"
-            f"{payload['guide_manual']}\n\n"
-            f"## 分层写入示例（{example['context']}）\n",
-        )
-        self.assertEqual(arguments, json.dumps(example["arguments"], ensure_ascii=False, indent=2))
-        self.assertNotIn(r"\n", rendered)
+        arguments = json.dumps(payload["epistemic_example"]["arguments"], ensure_ascii=False, indent=2)
+        self.assertEqual(rendered, "\n\n".join([
+            "# coglib guide (v2.0.0)", payload["initialize_instructions"], payload["guide_manual"],
+            f"## Layered write example ({payload['epistemic_example']['context']})\ntool: write_entry\n{arguments}",
+        ]))
 
     def test_list_libraries_empty_and_binding_states(self):
-        self.assert_render("list_libraries", {"libraries": []}, "当前工作区暂无认知库，可调用 bind_library 新建并绑定。")
+        self.assert_render("list_libraries", {"libraries": []},
+                           "No libraries in this workspace yet; call bind_library to create and bind one.")
         rows = [
-            {"library_id": "L-1", "library_name": "观察", "created_at": "t1",
-             "session_liveness": "online", "binding_status": "bound"},
-            {"library_id": "L-2", "library_name": None, "created_at": "t2",
-             "session_liveness": "offline", "binding_status": "bound"},
-            {"library_id": "L-3", "library_name": "研究", "created_at": "t3",
-             "session_liveness": None, "binding_status": "unbound"},
+            {"library_id": "L-1", "library_name": "知衡", "binding_status": "bound", "session_liveness": "online",
+             "created_at": "T1"},
+            {"library_id": "L-2", "library_name": None, "binding_status": "bound", "session_liveness": "offline",
+             "created_at": "T2"},
+            {"library_id": "L-3", "library_name": "Free", "binding_status": "unbound", "session_liveness": None,
+             "created_at": "T3"},
         ]
         self.assert_render("list_libraries", {"libraries": rows}, dedent("""\
-            # 认知库目录（共 3 个）
-            - L-1 | 观察 | 已绑定·在线 | 创建于 t1
-            - L-2 | 未命名 | 已绑定·离线 | 创建于 t2
-            - L-3 | 研究 | 未绑定 | 创建于 t3"""))
+            # Libraries (3)
+            - L-1 | 知衡 | bound, online | created T1
+            - L-2 | unnamed | bound, offline | created T2
+            - L-3 | Free | unbound | created T3"""))
 
     def test_bind_library_bound_pending_and_replay(self):
         bound = {"status": "bound", "library_id": "L-1", "library_name": None}
-        self.assert_render("bind_library", bound, "已绑定认知主体：L-1（未命名）")
+        self.assert_render("bind_library", bound, "Bound to library L-1 (unnamed).")
         self.assert_render("bind_library", bound | {
-            "library_name": "主体", "status": "pending_approval", "request_id": "R-1", "message": "请审批。",
-        }, "等待接续审批：L-1（主体）\n申请编号：R-1\n说明：请审批。")
+            "library_name": "知衡", "status": "pending_approval", "request_id": "R-1", "message": "Please approve.",
+        }, "Waiting for takeover approval: L-1 (知衡)\nrequest_id: R-1\nPlease approve.")
         self.assert_render("bind_library", bound | {
-            "library_name": "主体", "duplicate_name_library_ids": ["L-2", "L-3"],
-            "duplicate_name_warning": "存在同名库。", "pending_reviews_reminder": [BLACK],
-        }, f"已绑定认知主体：L-1（主体）\n提示：存在同名库。 同名库 ID：L-2、L-3\n\n{BLACK_ALERT}")
+            "library_name": "知衡", "duplicate_name_library_ids": ["L-2", "L-3"],
+            "duplicate_name_warning": "Same name.", "pending_reviews_reminder": [BLACK],
+        }, f"Bound to library L-1 (知衡).\nnote: Same name. Libraries with this name: L-2, L-3\n\n{BLACK_ALERT}")
 
     def test_rename_library_with_and_without_prior_name_or_duplicates(self):
-        receipt = {"status": "renamed", "library_id": "L-1", "library_name": "新名称", "previous_name": None}
-        self.assert_render("rename_library", receipt, "已更名认知主体：L-1（未命名 -> 新名称）")
+        receipt = {"status": "renamed", "library_id": "L-1", "previous_name": None, "library_name": "新"}
+        self.assert_render("rename_library", receipt, "Renamed library L-1: unnamed -> 新")
         self.assert_render("rename_library", receipt | {
-            "previous_name": "原名称", "duplicate_name_library_ids": ["L-2"], "duplicate_name_warning": "存在同名库。",
-        }, "已更名认知主体：L-1（原名称 -> 新名称）\n提示：存在同名库。 同名库 ID：L-2")
+            "previous_name": "旧", "duplicate_name_library_ids": ["L-2"], "duplicate_name_warning": "Same name.",
+        }, "Renamed library L-1: 旧 -> 新\nnote: Same name. Libraries with this name: L-2")
 
     def test_write_entry_full_receipt_and_stable_black_before_grey_order(self):
-        payload = {
-            "status": "update", "entry_ip": "NEW-1", "revision": 7,
-            "field_lengths": {"evidence_chain": 9, "belief": 3, "explanation": 10},
-            "references": [{"target_ip": "SRC-1", "field": "explanation"}, {"target_ip": "SRC-2", "field": "belief"}],
+        receipt = {
+            "entry_ip": "A-1", "status": "update", "revision": 5,
+            "field_lengths": {"belief": 4, "explanation": 10, "evidence_chain": 3},
+            "references": [{"target_ip": "B-1", "field": "belief", "occurrences": 1, "status": "live"},
+                           {"target_ip": "C-2", "field": "explanation", "occurrences": 1, "status": "live"}],
             "affected_references": [
-                {"entry_ip": "A-1", "field": "evidence_chain", "target_ip": "NEW-1", "review_level": "grey_updated"},
+                {"entry_ip": "D-1", "target_ip": "A-1", "field": "belief", "occurrences": 1,
+                 "review_level": "grey_updated"},
+                {"entry_ip": "E-1", "target_ip": "A-1", "field": "explanation", "occurrences": 1,
+                 "review_level": "black_deleted"},
+                {"entry_ip": "F-1", "target_ip": "A-1", "field": "belief", "occurrences": 1, "review_level": None},
             ],
-            "retained_fields": ["explanation", "evidence_chain"], "retained_fields_notice": "请核对原有依据。",
-            "pending_reviews_reminder": [GREY, BLACK, GREY | {"entry_ip": "B-1"}, BLACK | {"entry_ip": "C-1"}],
+            "retained_fields": ["explanation", "evidence_chain"],
+            "retained_fields_notice": "Check them.",
+            "concepts": [{"concept_ip": "A", "name": "Method", "related_concepts": RELATED[:1]}],
+            "pending_reviews_reminder": [GREY, BLACK],
         }
-        self.assert_render("write_entry", payload, dedent("""\
-            已执行 write_entry(update)：NEW-1（版本 r7）
-            字数：信条 3 / 解说 10 / 证据链 9
-            正文引用：@SRC-1（explanation）、@SRC-2（belief）
-            受影响下游：
-            - A-1（evidence_chain）<- @NEW-1（灰色警戒）
-            保留字段（explanation、evidence_chain）：请核对原有依据。
+        self.assert_render("write_entry", receipt, dedent(f"""\
+            write_entry(update) A-1 done (revision r5)
+            lengths: belief 4 / explanation 10 / evidence_chain 3
+            references: @B-1 (belief), @C-2 (explanation)
+            downstream entries affected:
+            - D-1 (belief) <- @A-1 (grey review)
+            - E-1 (explanation) <- @A-1 (black link)
+            - F-1 (belief) <- @A-1 (co-deleted)
+            kept fields (explanation, evidence_chain): Check them.
+            concept A — Method
+              related: B (样本)
 
-            <coglib:review_alert black="2" grey="2">
-            - [黑色断链] A-1（belief、explanation）引用的 @OLD-1 已删除，请清理正文死引用或删除该条
-            - [黑色断链] C-1（belief、explanation）引用的 @OLD-1 已删除，请清理正文死引用或删除该条
-            - [灰色警戒] A-1（evidence_chain）引用的 @NEW-1 已修订，请核对后 update 或 ack_review
-            - [灰色警戒] B-1（evidence_chain）引用的 @NEW-1 已修订，请核对后 update 或 ack_review
+            <coglib:review_alert black="1" grey="1">
+            {BLACK_LINE}
+            {GREY_LINE}
             </coglib:review_alert>"""))
 
     def test_write_entry_omits_empty_fields_and_clean_review_alert(self):
+        self.assert_render("write_entry", {"entry_ip": "A-1", "status": "ack_review", "revision": 3},
+                           "write_entry(ack_review) A-1 done (revision r3)")
         self.assert_render("write_entry", {
-            "status": "create", "entry_ip": "A-1", "revision": 3, "field_lengths": {"belief": 3},
-            "references": [], "affected_references": [], "retained_fields": [], "pending_reviews_reminder": [],
-        }, "已执行 write_entry(create)：A-1（版本 r3）\n字数：信条 3")
+            "entry_ip": "A-1", "status": "delete", "revision": 4, "affected_references": [],
+            "concepts": [{"concept_ip": "A", "name": "Method", "related_concepts": []}], "pending_reviews_reminder": [],
+        }, "write_entry(delete) A-1 done (revision r4)\nconcept A — Method")
 
-    def test_manage_family_move_receipt(self):
-        self.assert_render("manage_family", {
-            "action": "rename", "revision": 8,
-            "address_mappings": [{"from": "A-1", "to": "B-1"}, {"from": "A-2", "to": "B-2"}],
-            "auto_rewritten_references": [
-                {"entry_ip": "C-1", "field": "belief", "from_ip": "A-1", "to_ip": "B-1", "occurrences": 2},
+    def test_manage_concept_move_receipt(self):
+        receipt = deepcopy(contract._CONTRACT["auto_rewrite_notice_example"]) | {
+            "concepts": [{"concept_ip": "VALIDATION", "name": "Validation", "related_concepts": []}],
+        }
+        self.assert_render("manage_concept", receipt, dedent(f"""\
+            manage_concept(move_entry) done (revision r13)
+            addresses: FRUIT-1 -> VALIDATION-3
+            references rewritten in other entries:
+            - SUMMARY-2 (explanation): @FRUIT-1 -> @VALIDATION-3 (×1)
+            {receipt["auto_rewrite_notice"]}
+            concept VALIDATION — Validation"""))
+
+    def test_manage_concept_differentiate_receipt_with_links_and_hints(self):
+        receipt = {
+            "action": "differentiate", "revision": 7,
+            "address_mappings": [{"from": "FRUIT-3", "to": "CITRUS-3"}],
+            "duplicate_name_concept_ips": ["SOUR"],
+            "concepts": [
+                {"concept_ip": "FRUIT", "name": "Fruit", "related_concepts": [{"concept_ip": "CITRUS", "name": "Citrus"}]},
+                {"concept_ip": "CITRUS", "name": "Citrus", "related_concepts": [{"concept_ip": "FRUIT", "name": "Fruit"}]},
             ],
-            "auto_rewrite_notice": "已同步活引用。", "pending_reviews_reminder": [],
-        }, dedent("""\
-            已执行 manage_family(rename)（版本 r8）
-            地址变更：A-1 -> B-1、A-2 -> B-2
-            引用自动改写（已同步活引用。）：
-            - C-1（belief）：@A-1 -> @B-1（×2）"""))
+            "hints": ["First hint.", "Second hint."],
+        }
+        self.assert_render("manage_concept", receipt, dedent("""\
+            manage_concept(differentiate) done (revision r7)
+            addresses: FRUIT-3 -> CITRUS-3
+            same name as: SOUR
+            concept FRUIT — Fruit
+              related: CITRUS (Citrus)
+            concept CITRUS — Citrus
+              related: FRUIT (Fruit)
+            hint: First hint.
+            hint: Second hint."""))
 
-    def test_manage_family_cascade_receipt(self):
-        self.assert_render("manage_family", {
-            "action": "delete", "revision": 9, "affected_references": [
-                {"entry_ip": "A-1", "field": "belief", "target_ip": "OLD-1", "review_level": "black_deleted"},
-                {"entry_ip": "OLD-2", "field": "explanation", "target_ip": "OLD-1", "review_level": None},
-            ], "pending_reviews_reminder": [BLACK],
-        }, "已执行 manage_family(delete)（版本 r9）\n受影响下游：\n"
-           "- A-1（belief）<- @OLD-1（黑色断链）\n"
-           f"- OLD-2（explanation）<- @OLD-1（级联共删）\n\n{BLACK_ALERT}")
+    def test_manage_concept_cascade_receipt(self):
+        receipt = {
+            "action": "delete", "revision": 9,
+            "affected_references": [
+                {"entry_ip": "B-1", "target_ip": "A-1", "field": "belief", "occurrences": 1,
+                 "review_level": "black_deleted"},
+            ],
+            "lost_related_concepts": [{"concept_ip": "C", "name": "Cousin"}],
+            "pending_reviews_reminder": [BLACK],
+        }
+        self.assert_render("manage_concept", receipt, dedent("""\
+            manage_concept(delete) done (revision r9)
+            downstream entries affected:
+            - B-1 (belief) <- @A-1 (black link)
+            lost related concepts: C (Cousin)
+
+            """) + BLACK_ALERT)
+        self.assert_render("manage_concept", {"action": "delete", "revision": 2, "affected_references": [],
+                                              "lost_related_concepts": []},
+                           "manage_concept(delete) done (revision r2)")
 
     def test_invalid_argument_error_and_generic_details(self):
-        self.assert_render("", {"code": "INVALID_ARGUMENT", "message": "请修正参数。", "details": {
-            "field": "arguments.entry_ip", "limit": 10, "fields": ["条目"], "context": {"名称": "主体"},
-        }}, '[错误 INVALID_ARGUMENT] 请修正参数。\n- field：arguments.entry_ip\n- limit：10\n'
-            '- fields：["条目"]\n- context：{"名称": "主体"}', is_error=True)
-        self.assert_render("view_index", {"code": "BINDING_REQUIRED", "message": "请先绑定。", "details": {}},
-                           "[错误 BINDING_REQUIRED] 请先绑定。", is_error=True)
+        payload = contract.error("INVALID_ARGUMENT", field="arguments.entry_ip", reason="bad",
+                                 extra={"k": ["v"]}).to_payload()
+        self.assert_render("query_entry", payload, "\n".join([
+            f"[error INVALID_ARGUMENT] {payload['message']}",
+            "- field: arguments.entry_ip", "- reason: bad", '- extra: {"k": ["v"]}',
+        ]), is_error=True)
 
     def test_relocation_conflict_error(self):
-        self.assert_render("manage_family", {"code": "RELOCATION_CONFLICT", "message": "地址冲突。", "details": {
-            "conflicts": [
-                {"destination_ip": "B-1", "kind": "batch_duplicate", "source_entry_ips": ["A-1", "A-2"]},
-                {"destination_ip": "B-2", "kind": "black_locked", "source_entry_ips": []},
-            ],
-        }}, "[错误 RELOCATION_CONFLICT] 地址冲突。\n冲突明细：\n"
-            "- B-1：batch_duplicate（来源：A-1、A-2）\n- B-2：black_locked（来源：整族黑锁）", is_error=True)
+        payload = contract.error("RELOCATION_CONFLICT", conflicts=[
+            {"kind": "occupied", "destination_ip": "B-1", "source_entry_ips": ["A-1"]},
+            {"kind": "black_locked", "destination_ip": "B-2", "source_entry_ips": []},
+        ]).to_payload()
+        self.assert_render("manage_concept", payload, "\n".join([
+            f"[error RELOCATION_CONFLICT] {payload['message']}", "conflicts:",
+            "- B-1: occupied (from: A-1)", "- B-2: black_locked (from: concept-wide black lock)",
+        ]), is_error=True)
 
     def test_rewrite_exceeds_limit_error(self):
-        self.assert_render("manage_family", {"code": "REWRITE_EXCEEDS_LIMIT", "message": "改写超长。", "details": {
-            "violations": [
-                {"entry_ip": "A-1", "field": "belief", "resulting_length": 1001},
-                {"entry_ip": "A-2", "field": "explanation", "resulting_length": 6001},
-            ],
-        }}, "[错误 REWRITE_EXCEEDS_LIMIT] 改写超长。\n超长明细：\n"
-            "- A-1.belief：改写后 1001 字符\n- A-2.explanation：改写后 6001 字符", is_error=True)
+        payload = contract.error("REWRITE_EXCEEDS_LIMIT", violations=[
+            {"entry_ip": "A-1", "field": "belief", "resulting_length": 1001},
+        ]).to_payload()
+        self.assert_render("manage_concept", payload, "\n".join([
+            f"[error REWRITE_EXCEEDS_LIMIT] {payload['message']}", "over-length fields:",
+            "- A-1.belief: 1001 characters after rewriting",
+        ]), is_error=True)
+
+    def test_concept_full_error_carries_the_deepening_guidance(self):
+        payload = contract.error("CONCEPT_FULL", concept_ip="A").to_payload()
+        rendered = render_tool_result("write_entry", payload, is_error=True)
+        self.assertIn("Consider deepening it first", rendered)
+        self.assertIn("differentiate that part", rendered)
+        self.assertTrue(rendered.endswith("- concept_ip: A"))
 
     def test_unknown_tool_falls_back_to_json(self):
-        self.assert_render("unknown", {"utterance": "主体", "enabled": True}, '{"utterance": "主体", "enabled": true}')
+        self.assert_render("unknown", {"key": "值"}, '{"key": "值"}')
+
+
+if __name__ == "__main__":
+    unittest.main()

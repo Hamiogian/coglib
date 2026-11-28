@@ -41,6 +41,7 @@ def _parser() -> argparse.ArgumentParser:
 
     for name, help_text in (
         ("inspect", "Show library metadata, index, and pending reviews."),
+        ("brief", "Print the attention brief that harness adapters inject for this library."),
         ("entry", "Read a complete entry."),
         ("search", "Search entries."),
         ("log", "Show the library's change history."),
@@ -57,7 +58,7 @@ def _parser() -> argparse.ArgumentParser:
     search = commands.choices["search"]
     search.add_argument("query")
     search.add_argument("--mode", choices=("literal", "all_terms"), default="literal")
-    search.add_argument("--family-ip")
+    search.add_argument("--concept-ip")
     search.add_argument("--entry-ip")
     search.add_argument("--limit", type=int, default=5)
     commands.choices["log"].add_argument("--limit", type=int, default=50)
@@ -165,7 +166,7 @@ def _run(args, workspace: Path):
     if command in ("list", "search"):
         params["query"] = args.query
         if command == "search":
-            params.update(mode=args.mode, family_ip=args.family_ip, entry_ip=args.entry_ip, limit=args.limit)
+            params.update(mode=args.mode, concept_ip=args.concept_ip, entry_ip=args.entry_ip, limit=args.limit)
     elif command == "entry":
         params["entry_ip"] = args.entry_ip
     elif command == "log":
@@ -206,14 +207,16 @@ def _print_result(command: str, result) -> None:
     elif command == "snapshot":
         print(_sanitize_terminal_text(f'Snapshot saved to {result["snapshot_path"]}'))
     elif command == "rename":
-        previous = result["previous_name"] or "未命名"
+        previous = result["previous_name"] or "(unnamed)"
         print(_sanitize_terminal_text(f'{result["library_id"]}  {previous} -> {result["library_name"]}'))
         if "duplicate_name_library_ids" in result:
-            ids = "、".join(result["duplicate_name_library_ids"])
-            print(_sanitize_terminal_text(f'警告  {result["duplicate_name_warning"]} 同名库 ID 为 {ids}。'),
+            ids = ", ".join(result["duplicate_name_library_ids"])
+            print(_sanitize_terminal_text(f'Warning  {result["duplicate_name_warning"]} Libraries with this name: {ids}.'),
                   file=sys.stderr)
     elif command == "stop-daemon":
         print("Daemon stopped." if result["status"] == "stopped" else "Daemon is already stopped.")
+    elif command == "brief":
+        print("\n".join(_sanitize_terminal_text(line) for line in result["brief"].split("\n")))
     else:
         pprint(result, sort_dicts=False)
 

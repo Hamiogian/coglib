@@ -448,7 +448,7 @@ class WorkspaceDaemon:
             # Ownership changes also require this gate, so the check holds through commit.
             if name == "rename_library":
                 return self.registry.rename_library(library_id, **args, actor=session_id)
-            if name in ("write_entry", "manage_family"):
+            if name in ("write_entry", "manage_concept"):
                 return getattr(self._engine(library_id), name)(**args, actor=session_id)
             return getattr(self._engine(library_id), name)(**args)
 
@@ -548,6 +548,10 @@ class WorkspaceDaemon:
             return {"requests": self.registry.list_pending_requests(self._online())}
         if method in ("admin_approve_request", "admin_deny_request"):
             return self._decide(**params, approve=method == "admin_approve_request")
+        if method == "admin_brief":
+            library = self.registry.get_library(**params)
+            brief = contract.build_attention_brief(library["library_id"], library["library_name"])
+            return {"library_id": library["library_id"], "library_name": library["library_name"], "brief": brief}
         if method in _ADMIN_READS or method in _ADMIN_WRITES or method in ("admin_snapshot", "admin_log", "admin_rename"):
             return self._admin_library(method, **params)
         if method == "admin_stop_daemon":

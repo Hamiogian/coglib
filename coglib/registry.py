@@ -12,8 +12,8 @@ from uuid import uuid4
 from . import errors as codes
 from .contract import DUPLICATE_NAME_WARNING, PENDING_APPROVAL_MESSAGE, error, validate_tool_args
 from .store import (
-    append_audit, fsync_path, init_library_db, json_text, now, record_request, remove_db_files, request_receipt,
-    set_meta, transaction,
+    append_audit, fsync_path, init_library_db, json_text, migrate_library_db, now, record_request, remove_db_files,
+    request_receipt, set_meta, transaction,
 )
 from .tokens import canonical_args_json, validate_non_blank_text
 
@@ -190,6 +190,7 @@ class Registry:
                     # Open for writing so SQLite recovers a hot journal before readonly clients arrive.
                     with transaction(path, write=True):
                         pass
+                    migrate_library_db(path, self.snapshots_dir / f"{library_id}-pre-v2-migration-{uuid4().hex}.db")
                     published.add(path.name)
                 else:
                     self._finish_deletion(db, library_id)

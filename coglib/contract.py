@@ -28,6 +28,8 @@ RETAINED_FIELDS_NOTICE = _CONTRACT["reference_notification_example"]["retained_f
 AUTO_REWRITE_NOTICE = _CONTRACT["auto_rewrite_notice_example"]["auto_rewrite_notice"]
 PENDING_APPROVAL_MESSAGE = _CONTRACT["rebind_pending_example"]["message"]
 DUPLICATE_NAME_WARNING = _CONTRACT["duplicate_name_warning"]
+RECEIPT_HINTS = _CONTRACT["receipt_hints"]
+ATTENTION_BRIEF = _CONTRACT["attention_brief"]
 _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 _JSON_TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool}
 
@@ -61,6 +63,12 @@ def wire_input_schema(schema: dict) -> dict:
         flat["required"] = sorted(common or ())
     flat.setdefault("additionalProperties", False)
     return flat
+
+
+def build_attention_brief(library_id: str, library_name: str | None) -> str:
+    """Fill the single-source attention brief that harness adapters inject."""
+    name = library_name if library_name else library_id
+    return ATTENTION_BRIEF.replace("{library_name}", name).replace("{library_id}", library_id)
 
 
 def build_guide_payload() -> dict:

@@ -1,4 +1,4 @@
-"""Shared fixtures for the coglib v1.2.0 acceptance suite."""
+"""Shared fixtures for the coglib v2.0.0 acceptance suite."""
 
 from contextlib import closing
 import json
@@ -26,7 +26,7 @@ PROCESS_TIMEOUT = 5
 CONTRACT = json.loads((ROOT / "docs" / "contract.json").read_text(encoding="utf-8"))
 ENTRY = {
     "belief": "original belief",
-    "confidence": "中",
+    "confidence": "medium",
     "explanation": "original explanation",
     "evidence_chain": "original evidence",
 }
@@ -73,8 +73,10 @@ class EngineTestCase(IsolatedTestCase):
         store.init_library_db(self.path, "L-ACCEPTANCE", "Acceptance")
         self.engine = LibraryEngine(self.path, "L-ACCEPTANCE")
 
-    def family(self, family_ip, topic=None):
-        return self.engine.manage_family("create", family_ip=family_ip, topic_description=topic or f"topic {family_ip}")
+    def concept(self, concept_ip, understanding=None, name=None):
+        return self.engine.manage_concept(
+            "create", concept_ip=concept_ip, name=name or concept_ip, understanding=understanding or f"topic {concept_ip}",
+        )
 
     def create(self, entry_ip, **fields):
         return self.engine.write_entry("create", entry_ip, **(ENTRY | fields))
@@ -237,19 +239,21 @@ class DaemonTestCase(IsolatedTestCase):
         self.addCleanup(self.finish_process, process)
         return process
 
-    def mcp(self, *, framed=False):
+    def mcp(self, *, framed=False, result_channel="both"):
+        # Most assertions inspect structuredContent; the default text channel has its own test.
+        channel = [] if result_channel is None else ["--result-channel", result_channel]
         process = self.spawn(
-            [str(MCP), "--workspace", str(self.workspace)],
+            [str(MCP), "--workspace", str(self.workspace), *channel],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         return MCPProcess(process, framed)
 
-    def seed(self, client, family_ip="A", *, entry_ip=None, **fields):
-        client.call_tool("manage_family", {
-            "action": "create", "family_ip": family_ip, "topic_description": f"topic {family_ip}",
+    def seed(self, client, concept_ip="A", *, entry_ip=None, **fields):
+        client.call_tool("manage_concept", {
+            "action": "create", "concept_ip": concept_ip, "name": concept_ip, "understanding": f"topic {concept_ip}",
         })
         if entry_ip is None:
-            entry_ip = f"{family_ip}-1"
+            entry_ip = f"{concept_ip}-1"
         return client.call_tool("write_entry", {
             "action": "create", "entry_ip": entry_ip, **(ENTRY | fields),
         })

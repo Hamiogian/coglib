@@ -15,11 +15,11 @@ except ImportError:
 
 
 TOOLS = {
-    "coglib_guide", "list_libraries", "bind_library", "view_index", "query_family",
-    "query_entry", "search_entries", "write_entry", "manage_family", "rename_library",
+    "coglib_guide", "list_libraries", "bind_library", "view_index", "query_concept",
+    "query_entry", "search_entries", "write_entry", "manage_concept", "rename_library",
 }
 READONLY = {"coglib_guide", "list_libraries", "view_index", "search_entries"}
-CONTENT_READ = {"query_family", "query_entry"}
+CONTENT_READ = {"query_concept", "query_entry"}
 SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in CONTRACT["tools"]}
 
 
@@ -38,7 +38,7 @@ class ContractTests(IsolatedTestCase):
 
     def test_contract_has_ten_tools_and_exact_classification_and_error_envelopes(self):
         self.assertEqual(contract.SERVER_NAME, "coglib")
-        self.assertEqual(contract.SERVER_VERSION, "1.2.0")
+        self.assertEqual(contract.SERVER_VERSION, "2.0.0")
         self.assertEqual(len(CONTRACT["tools"]), 10)
         self.assertEqual(set(SCHEMAS), TOOLS)
         self.assertEqual(contract.TOOLS, CONTRACT["tools"])
@@ -63,51 +63,66 @@ class ContractTests(IsolatedTestCase):
         self.assertEqual(__version__, contract.SERVER_VERSION)
         self.assertEqual(tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"], __version__)
 
-    def test_initialization_and_guide_match_the_design_verbatim(self):
-        design = (ROOT / "docs" / "design.md").read_text(encoding="utf-8")
+    def test_initialization_guide_and_brief_carry_the_v2_guidance(self):
+        instructions = CONTRACT["initialize_instructions"]
+        manual = CONTRACT["guide_manual"]
+        self.assertEqual(contract.INITIALIZE_INSTRUCTIONS, instructions)
+        self.assertEqual(contract.GUIDE_MANUAL, manual)
+        # Claude Code truncates server instructions at 4096 characters; v2 keeps them to a short contract note.
+        self.assertLess(len(instructions), 600)
+        for guidance in ("persistent cognitive library", "concepts and beliefs", "library_id",
+                         "bind_library", "list_libraries", "view_index", "coglib_guide"):
+            self.assertIn(guidance, instructions)
+        for heading in ("1. The subject and the library", "3. Concepts, beliefs and deep thought",
+                        "4. When to write", "5. How concepts evolve", "7. @IP back-propagation and two-level reviews"):
+            self.assertIn(heading, manual)
+        for guidance in ("present voice", "differentiate", "related concepts", "not by time, session or capacity"):
+            self.assertIn(guidance, manual)
+        self.assertEqual(contract.build_guide_payload(), {
+            "server_name": "coglib", "version": "2.0.0", "initialize_instructions": instructions,
+            "guide_manual": manual, "epistemic_example": CONTRACT["epistemic_example"],
+        })
+        brief = contract.build_attention_brief("L-1", "知衡")
+        self.assertTrue(brief.startswith("知衡 (L-1) is a continuing cognitive subject."))
+        self.assertIn("you are 知衡's present voice", brief)
+        self.assertNotIn("{library_", brief)
+        self.assertLess(len(brief), 10000)
+        self.assertTrue(contract.build_attention_brief("L-2", None).startswith("L-2 (L-2) is"))
 
-        def extract_quote(heading: str) -> str:
-            section = design.split(heading, 1)[1]
-            quote = section.split("\n### ", 1)[0].strip().splitlines()
-            return "\n".join(re.sub(r"^> ?", "", line) for line in quote)
+    def test_product_text_is_english(self):
+        cjk = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
+        allowed = {"schema_migration"}  # documents the v1 confidence values being mapped
 
-        expected = extract_quote("### 面向 AI 的初始化说明（`initialize_instructions`）")
-        expected_manual = extract_quote("### 完整认知与操作手册（`guide_manual`）")
-        self.assertEqual(CONTRACT["initialize_instructions"], expected)
-        self.assertEqual(contract.INITIALIZE_INSTRUCTIONS, expected)
-        self.assertEqual(CONTRACT["guide_manual"], expected_manual)
-        self.assertEqual(contract.GUIDE_MANUAL, expected_manual)
-        self.assertLess(len(expected), 800)
-        expected_guide = {
-            "server_name": "coglib", "version": "1.2.0", "initialize_instructions": expected,
-            "guide_manual": expected_manual, "epistemic_example": CONTRACT["epistemic_example"],
-        }
-        self.assertEqual(contract.build_guide_payload(), expected_guide)
-        for guidance in (
-            "个人活体知识 Wiki", "才是跨会话连续的“你”", "把注意力持续锚定在 coglib 上",
-            "开局与恢复先对齐自我", "认知一变即刻写回", "不必攒到任务末尾",
-            "<coglib:self_beliefs>", "<coglib:review_alert>", "coglib_guide",
-        ):
-            self.assertIn(guidance, expected)
-        for detail in ("一、如何开始与接续主体", "三、何时停下来更新认知", "六、@IP 反向传播与两级待复核"):
-            self.assertIn(detail, expected_manual)
+        def walk(value, path):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    if key not in allowed:
+                        yield from walk(item, f"{path}.{key}")
+            elif isinstance(value, list):
+                for index, item in enumerate(value):
+                    yield from walk(item, f"{path}[{index}]")
+            elif isinstance(value, str) and cjk.search(value):
+                yield path
+
+        self.assertEqual(list(walk(CONTRACT, "contract")), [])
 
     def test_tool_descriptions_explain_the_aui_tags(self):
         descriptions = {tool["name"]: tool["description"] for tool in CONTRACT["tools"]}
         guidance = {
-            "view_index": "结果以 <coglib:self_beliefs> 认知视图呈现（存在待复核时附 <coglib:review_alert>）。",
-            "query_family": "结果以 <coglib:self_beliefs> 认知视图呈现（存在关联待复核时附 <coglib:review_alert>）。",
-            "query_entry": "结果以 <coglib:self_beliefs> 认知视图呈现（存在该条待复核时附 <coglib:review_alert>）。",
-            "search_entries": "结果以 <coglib:self_beliefs> 视图呈现完整信条、置信度、命中字段与片段（有下一页时附游标）。",
-            "write_entry": "库内仍有未解决项时在回执末尾以 <coglib:review_alert> 提醒。",
-            "manage_family": "库内仍有未解决待复核时在回执末尾以 <coglib:review_alert> 提醒。",
+            "view_index": "as a <coglib:beliefs> view (with <coglib:review_alert> when reviews are pending)",
+            "query_concept": "as a <coglib:beliefs> view (with <coglib:review_alert> for pending reviews in it)",
+            "query_entry": "as a <coglib:beliefs> view (with <coglib:review_alert> if the entry has pending reviews)",
+            "search_entries": "Returns a <coglib:beliefs> view",
+            "write_entry": "The receipt shows the related concepts of the entry's concept, and <coglib:review_alert>",
+            "manage_concept": "Receipts show related concepts, and <coglib:review_alert> while reviews remain.",
         }
         for tool, sentence in guidance.items():
             with self.subTest(tool=tool):
                 self.assertIn(sentence, descriptions[tool])
+        self.assertIn("not by time, session or capacity", descriptions["manage_concept"])
 
-    def test_all_sixteen_examples_pass_both_argument_validators(self):
-        self.assertEqual(len(CONTRACT["example_tool_calls"]), 16)
+    def test_all_eighteen_examples_pass_both_argument_validators(self):
+        self.assertEqual(len(CONTRACT["example_tool_calls"]), 18)
         self.assertEqual({example["name"] for example in CONTRACT["example_tool_calls"]}, TOOLS)
         if Draft202012Validator is not None:
             for schema in SCHEMAS.values():
@@ -117,17 +132,17 @@ class ContractTests(IsolatedTestCase):
                 self.assert_validation(example["name"], example["arguments"], True)
 
     def test_invalid_branches_types_and_strict_address_boundaries(self):
-        move = {"action": "move_entry", "entry_ip": "A-1", "target_family_ip": "B"}
-        merge = {"action": "merge", "family_ip": "A", "target_family_ip": "B"}
+        move = {"action": "move_entry", "entry_ip": "A-1", "target_concept_ip": "B"}
+        merge = {"action": "merge", "concept_ip": "A", "target_concept_ip": "B"}
         update = {"action": "update", "entry_ip": "A-1"}
         cases = [
-            ("query_family", {"family_ip": "A\n"}),
+            ("query_concept", {"concept_ip": "A\n"}),
             ("query_entry", {"entry_ip": "A-1\n"}),
             ("query_entry", {"entry_ip": "A-0"}),
             ("query_entry", {"entry_ip": "A-01"}),
             ("query_entry", {"entry_ip": "A-1000000000"}),
             ("query_entry", {"entry_ip": "a-1"}),
-            ("manage_family", merge | {"entry_number_map": {"A-1\n": 2}}),
+            ("manage_concept", merge | {"entry_number_map": {"A-1\n": 2}}),
             ("bind_library", {"library_id": ""}),
             ("bind_library", {"name": "new", "reason": "take over"}),
             ("bind_library", {"library_id": "L-1", "name": "new", "reason": "take over"}),
@@ -139,24 +154,36 @@ class ContractTests(IsolatedTestCase):
             ("rename_library", {"name": "新名称", "library_id": "L-1"}),
             ("search_entries", {"query": "\t \n　"}),
             ("list_libraries", {"query": ""}),
-            ("view_index", {"expanded_families": list("ABCDEFGHIJKLMNOP")}),
-            ("view_index", {"expanded_families": ["A", "A"]}),
-            ("view_index", {"expanded_families": ["A\n"]}),
+            ("view_index", {"expanded_concepts": list("ABCDEFGHIJKLMNOP")}),
+            ("view_index", {"expanded_concepts": ["A", "A"]}),
+            ("view_index", {"expanded_concepts": ["A\n"]}),
             ("write_entry", update),
             ("write_entry", update | {"request_id": "retry"}),
-            ("write_entry", update | {"confidence": "high"}),
+            ("write_entry", update | {"confidence": "High"}),
+            ("write_entry", update | {"confidence": "高"}),
             ("write_entry", {"action": "create", "entry_ip": "A-1", "belief": "incomplete"}),
             ("write_entry", {"action": "delete", "entry_ip": "A-1", "belief": "stray"}),
             ("coglib_guide", {"stray": 1}),
-            ("manage_family", {"action": "delete", "family_ip": "A", "cascade": 1}),
-            ("manage_family", {"action": "create", "family_ip": "A", "topic_description": "\n "}),
-            ("manage_family", {"action": "split", "family_ip": "A", "new_family_ip": "B",
-                               "topic_description": "topic", "entry_ips": ["A-1", "A-1"]}),
+            ("manage_concept", {"action": "delete", "concept_ip": "A", "cascade": 1}),
+            ("manage_concept", {"action": "create", "concept_ip": "A", "name": "A", "understanding": "\n "}),
+            ("manage_concept", {"action": "differentiate", "concept_ip": "A", "new_concept_ip": "B",
+                               "name": "B", "understanding": "topic", "entry_ips": ["A-1", "A-1"]}),
+            ("manage_concept", {"action": "differentiate", "concept_ip": "A", "new_concept_ip": "B",
+                               "understanding": "topic", "entry_ips": ["A-1"]}),
+            ("manage_concept", {"action": "create", "concept_ip": "A", "understanding": "no name"}),
+            ("manage_concept", {"action": "create", "concept_ip": "A", "name": "n" * 121, "understanding": "u"}),
+            ("manage_concept", {"action": "create", "concept_ip": "A", "name": "n", "understanding": "u" * 501}),
+            ("manage_concept", {"action": "update", "concept_ip": "A"}),
+            ("manage_concept", {"action": "update", "concept_ip": "A", "topic_description": "v1"}),
+            ("manage_concept", {"action": "readdress", "concept_ip": "A", "new_concept_ip": "B", "name": "B"}),
+            ("manage_concept", {"action": "merge", "concept_ip": "A", "target_concept_ip": "B", "name": "B"}),
+            ("manage_concept", {"action": "split", "concept_ip": "A", "new_concept_ip": "B",
+                               "name": "B", "understanding": "u", "entry_ips": ["A-1"]}),
         ]
         for invalid in (True, 0, 1000000000):
             cases.extend([
-                ("manage_family", move | {"target_entry_number": invalid}),
-                ("manage_family", merge | {"entry_number_map": {"A-1": invalid}}),
+                ("manage_concept", move | {"target_entry_number": invalid}),
+                ("manage_concept", merge | {"entry_number_map": {"A-1": invalid}}),
             ])
         cases.extend(("search_entries", {"query": "x", "limit": limit}) for limit in (False, 0, 51))
         for tool, arguments in cases:
@@ -165,11 +192,15 @@ class ContractTests(IsolatedTestCase):
 
         for number in (1, 999999999):
             with self.subTest(number=number):
-                self.assert_validation("manage_family", move | {"target_entry_number": number}, True)
-                self.assert_validation("manage_family", merge | {"entry_number_map": {"A-1": number}}, True)
+                self.assert_validation("manage_concept", move | {"target_entry_number": number}, True)
+                self.assert_validation("manage_concept", merge | {"entry_number_map": {"A-1": number}}, True)
                 self.assert_validation("query_entry", {"entry_ip": f"A-{number}"}, True)
-        self.assert_validation("view_index", {"expanded_families": []}, True)
-        self.assert_validation("view_index", {"expanded_families": list("ABCDEFGHIJKLMNO")}, True)
+        self.assert_validation("view_index", {"expanded_concepts": []}, True)
+        self.assert_validation("manage_concept", {"action": "create", "concept_ip": "A", "name": "名" * 120,
+                                                  "understanding": "理" * 500}, True)
+        self.assert_validation("manage_concept", {"action": "update", "concept_ip": "A", "name": "renamed"}, True)
+        self.assert_validation("manage_concept", {"action": "update", "concept_ip": "A", "understanding": "u"}, True)
+        self.assert_validation("view_index", {"expanded_concepts": list("ABCDEFGHIJKLMNO")}, True)
         self.assert_validation("search_entries", {"query": "x", "limit": 50}, True)
         self.assert_validation("rename_library", {"name": " 主体 🙂 "}, True)
         self.assertEqual(

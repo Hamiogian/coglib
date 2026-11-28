@@ -63,17 +63,22 @@ def _rpc_error(code: int, message: str, request_id=None) -> dict:
     return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
 
 
-def _tool_result(tool_name: str, result: dict, is_error: bool = False) -> dict:
-    return {
-        "content": [{"type": "text", "text": render.render_tool_result(tool_name, result, is_error=is_error)}],
-        "structuredContent": result,
-        "isError": is_error,
-    }
+RESULT_CHANNELS = ("text", "both")
+
+
+def _tool_result(tool_name: str, result: dict, is_error: bool = False, *, channel: str = "text") -> dict:
+    """Package a tool result; the rendered view is the channel every harness passes to the model."""
+    packaged = {"content": [{"type": "text", "text": render.render_tool_result(tool_name, result, is_error=is_error)}]}
+    if channel == "both":
+        packaged["structuredContent"] = result
+    packaged["isError"] = is_error
+    return packaged
 
 
 class _Frontend:
-    def __init__(self, workspace):
+    def __init__(self, workspace, result_channel: str = "text"):
         self.workspace = workspace
+        self.result_channel = result_channel
         self.client = None
         self.input_closed = Event()
 
@@ -102,11 +107,11 @@ class _Frontend:
                     if self.input_closed.is_set():
                         self.client.interrupt()
                 result = self.client.call_tool(name, args)
-            return _tool_result(name, result)
+            return _tool_result(name, result, channel=self.result_channel)
         except errors.CoglibError as exc:
             if self.client is not None and self.client.session_id is None:
                 self.close()
-            return _tool_result(name, exc.to_payload(), is_error=True)
+            return _tool_result(name, exc.to_payload(), is_error=True, channel=self.result_channel)
 
     def handle(self, message) -> dict | None:
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
@@ -122,6 +127,7 @@ class _Frontend:
             if method == "tools/call":
                 result = _tool_result(
                     "", contract.error(errors.INVALID_ARGUMENT, field="params").to_payload(), is_error=True,
+                    channel=self.result_channel,
                 )
                 return {"jsonrpc": "2.0", "id": request_id, "result": result}
             return _rpc_error(-32602, "Invalid params", request_id)
@@ -171,9 +177,14 @@ def _read_input(fd, frames, frontend):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Serve coglib MCP over stdio.")
     parser.add_argument("--workspace", default=os.environ.get("COGLIB_WORKSPACE", os.getcwd()))
+    parser.add_argument(
+        "--result-channel", choices=RESULT_CHANNELS, default=os.environ.get("COGLIB_RESULT_CHANNEL", "text"),
+        help="text (default): rendered view only, which every harness shows the model; "
+             "both: also structuredContent, for programmatic callers.",
+    )
     args = parser.parse_args(argv)
     destination = sys.stdout.buffer
-    frontend = _Frontend(canonical_workspace(args.workspace))
+    frontend = _Frontend(canonical_workspace(args.workspace), result_channel=args.result_channel)
     frames = SimpleQueue()
     # Own a separate stream so interpreter shutdown cannot contend with a blocked stdin reader.
     Thread(target=_read_input, args=(os.dup(sys.stdin.fileno()), frames, frontend), daemon=True).start()

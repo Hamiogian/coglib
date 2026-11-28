@@ -171,7 +171,7 @@ print(json.dumps(daemon_health(workspace, path)))
         registry = Registry(self.workspace)
         library_id = registry.create_library("S-offline")["library_id"]
         path = registry.library_path(library_id)
-        LibraryEngine(path, library_id).manage_family("create", family_ip="A", topic_description="committed")
+        LibraryEngine(path, library_id).manage_concept("create", concept_ip="A", name="A", understanding="committed")
         script = """
 import os
 import sqlite3
@@ -196,7 +196,7 @@ os._exit(0)
 
         self.start()
         self.assertFalse(journal.exists())
-        self.assertEqual(self.admin("inspect", library_id)["families"][0]["topic_description"], "committed")
+        self.assertEqual(self.admin("inspect", library_id)["concepts"][0]["understanding"], "committed")
         snapshot = self.admin("snapshot", library_id)["snapshot_path"]
         self.assertEqual(db_rows(Path(snapshot), "SELECT topic_description FROM families"), [("committed",)])
 
@@ -324,7 +324,7 @@ class JournalingTests(IsolatedTestCase):
         path = self.workspace / "fallback.db"
         store.init_library_db(path, "L-FALLBACK", None)
         engine = LibraryEngine(path, "L-FALLBACK")
-        engine.manage_family("create", family_ip="A", topic_description="preserved")
+        engine.manage_concept("create", concept_ip="A", name="A", understanding="preserved")
         failure = sqlite3.OperationalError("simulated shared memory I/O failure")
         failure.sqlite_errorcode = sqlite3.SQLITE_IOERR_SHMMAP
         with patch.object(store, "_probe_wal_writer", side_effect=failure) as probe:
@@ -341,13 +341,13 @@ class JournalingTests(IsolatedTestCase):
             self.assertEqual(db.execute("PRAGMA quick_check").fetchone()[0], "ok")
         self.assertFalse(path.with_name(path.name + "-wal").exists())
         self.assertFalse(path.with_name(path.name + "-shm").exists())
-        self.assertEqual(engine.query_family("A")["topic_description"], "committed")
+        self.assertEqual(engine.query_concept("A")["understanding"], "committed")
 
 
 class SessionTests(DaemonTestCase):
     def test_duplicate_subject_names_are_sorted_advisories_for_creation_and_rename(self):
         shared = "共享主体"
-        warning = "工作区已有其他认知库使用相同名称，library_id 才是唯一身份标识。"
+        warning = CONTRACT["duplicate_name_warning"]
         first, second, third = (self.client() for _ in range(3))
         args = {"name": shared, "request_id": "create-first"}
         initial = first.call_tool("bind_library", args)
@@ -419,7 +419,7 @@ class SessionTests(DaemonTestCase):
         self.assertEqual(engine.admin_inspect(), content_before)
         self.assertEqual(engine.admin_log(), audit_before)
         self.assertEqual(other.call_tool("view_index", {}),
-                         {"library_id": other_id, "library_name": "second", "families": [], "pending_reviews": []})
+                         {"library_id": other_id, "library_name": "second", "concepts": [], "pending_reviews": []})
 
     def test_offline_owner_still_requires_approval_and_denial_preserves_owner(self):
         owner, library_id = self.library(name="offline owner")
@@ -511,7 +511,7 @@ class SessionTests(DaemonTestCase):
         self.assertEqual(registry.get_request(request_id)["status"], "expired")
         self.assertEqual(registry.get_library(library_id),
                          original | {"binding_generation": original["binding_generation"] + 1})
-        self.assertEqual(owner.call_tool("view_index", {})["families"], [])
+        self.assertEqual(owner.call_tool("view_index", {})["concepts"], [])
 
     def test_approved_handoff_revokes_old_tools_and_both_kinds_of_replay(self):
         creation = {"name": "handoff", "request_id": "create-once"}
@@ -534,7 +534,7 @@ class SessionTests(DaemonTestCase):
         original = frontend.tool("bind_library", {"name": "retry"})
         self.assertFalse(original["isError"], original)
         library_id = original["structuredContent"]["library_id"]
-        family = frontend.tool("manage_family", {"action": "create", "family_ip": "A", "topic_description": "retry"})
+        family = frontend.tool("manage_concept", {"action": "create", "concept_ip": "A", "name": "A", "understanding": "retry"})
         self.assertFalse(family["isError"], family)
         write = {"action": "create", "entry_ip": "A-1", **ENTRY, "belief": "committed", "request_id": "lost-response"}
         path = self.library_path(library_id)
@@ -563,7 +563,7 @@ class HandoffSerializationTests(IsolatedTestCase):
         self.service = daemon.WorkspaceDaemon(self.registry, self.temp / "unused.sock", Event())
         self.old, self.new = self.session(), self.session()
         self.library_id = self.service.tool(self.old, "bind_library", {})["library_id"]
-        self.service.tool(self.old, "manage_family", {"action": "create", "family_ip": "A", "topic_description": "topic"})
+        self.service.tool(self.old, "manage_concept", {"action": "create", "concept_ip": "A", "name": "A", "understanding": "topic"})
         self.service.tool(self.old, "write_entry", {"action": "create", "entry_ip": "A-1", **ENTRY, "belief": "before"})
         self.request_id = self.service.tool(self.new, "bind_library", {"library_id": self.library_id})["request_id"]
         self.write_args = {"action": "update", "entry_ip": "A-1", "belief": "old owner write"}
