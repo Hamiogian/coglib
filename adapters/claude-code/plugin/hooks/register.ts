@@ -1,22 +1,21 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 // The coglib adapter for Claude Code. It carries no product wording: the section text comes from the shared
-// layer (`coglib-admin brief`, built from contract.json). Its job is delivery: notice a successful bind, keep the
-// binding per session, and place the section at the end of the system prompt, where it survives compaction.
-// Every failure leaves the session as it would be without the plugin.
+// layer (`coglib-admin brief`, built from contract.json). Its job is delivery. The section of the library last
+// bound in this project goes at the end of every session's system prompt from its first request: Claude Code
+// fixes a thread's system prompt once sent, so a bind or rename updates the section for the next session or
+// compaction. Every failure leaves the session as it would be without the plugin.
 
 const BIND = 'mcp__coglib__bind_library'
 const RENAME = 'mcp__coglib__rename_library'
 const SECTION_ID = 'coglib:subject'
 const BOUND = /^\s*Bound to library (L-[0-9A-Za-z-]+) \(/
-const KEY_PREFIX = 'binding:'
-const KEEP_MS = 30 * 24 * 60 * 60 * 1000
 
 type Config = { admin: string; workspace: string }
 type Binding = { library_id: string; section: string; recorded_at: number }
 
-// The module's own cache of this session's binding; the store is the record.
-let cache: { sessionId: string; binding: Binding | null } | undefined
+// Another instance may have written the record since this one last found the store empty.
+let cache: Binding | null | undefined
 
 async function readConfig($: EngineInterface): Promise<Config> {
   const config = JSON.parse(await $.fs.read(`${$.plugin.root}/coglib.json`)) as Partial<Config>
@@ -38,28 +37,26 @@ async function fetchSection($: EngineInterface, libraryId: string): Promise<stri
 }
 
 async function remember($: EngineInterface, libraryId: string): Promise<void> {
-  const sessionId = await $.session.id()
   const binding: Binding = {
     library_id: libraryId,
     section: await fetchSection($, libraryId),
     recorded_at: await $.clock.now(),
   }
-  await $.store.set(KEY_PREFIX + sessionId, binding)
-  cache = { sessionId, binding }
+  await $.store.set('section', binding)
+  cache = binding
 }
 
 async function current($: EngineInterface): Promise<Binding | null> {
-  const sessionId = await $.session.id()
-  if (cache?.sessionId !== sessionId) {
-    const stored = (await $.store.get(KEY_PREFIX + sessionId)) as Binding | undefined
-    cache = { sessionId, binding: stored ?? null }
+  if (!cache) {
+    const stored = (await $.store.get('section')) as Binding | undefined
+    cache = stored ?? null
   }
-  return cache.binding
+  return cache
 }
 
 export const register: Register = on => {
-  // A bind that succeeded (at once or after the user approved a takeover) starts the section; a rename refreshes
-  // it. The tool's result passes through untouched either way.
+  // A successful bind (at once or after the user approved a takeover) records the section. A rename refreshes it.
+  // The tool's result passes through untouched either way.
   on('tool.call', { tool: [BIND, RENAME] }, async ($, e, next) => {
     const result = await next(e)
     try {
@@ -87,18 +84,21 @@ export const register: Register = on => {
     return { sections: [...sections, { id: SECTION_ID, text: binding.section, scope: 'session' as const }] }
   })
 
-  // On start, resume or reload: refresh a resumed session's section (the library may have been renamed, the
-  // contract text upgraded) and forget bindings older than the keep window.
+  // Adopt the newest per-session binding on upgrade, then refresh the project's section.
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     try {
-      const now = await $.clock.now()
-      for (const key of await $.store.keys()) {
-        if (!key.startsWith(KEY_PREFIX)) continue
-        const stored = (await $.store.get(key)) as Binding | undefined
-        if (!stored || now - stored.recorded_at > KEEP_MS) await $.store.delete(key)
+      let binding = (await $.store.get('section')) as Binding | undefined
+      const legacyKeys = (await $.store.keys()).filter(key => key.startsWith('binding:'))
+      if (!binding) {
+        for (const key of legacyKeys) {
+          const legacy = (await $.store.get(key)) as Binding | undefined
+          if (legacy && (!binding || legacy.recorded_at > binding.recorded_at)) binding = legacy
+        }
+        if (binding) await $.store.set('section', binding)
       }
-      const binding = await current($)
+      cache = binding ?? null
+      for (const key of legacyKeys) await $.store.delete(key)
       if (binding) await remember($, binding.library_id)
     } catch {
       // Fail open: keep whatever binding is stored.

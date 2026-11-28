@@ -1,9 +1,9 @@
 import { expect, test } from 'claude-code/testing'
 
 const BIND = 'mcp__coglib__bind_library'
+const RENAME = 'mcp__coglib__rename_library'
 const SECTION = '# coglib: 知衡\n\nThe brief and contract card.'
 const BASE = [{ id: 'intro', text: 'Intro.', scope: 'shared' as const }]
-const DAY = 24 * 60 * 60 * 1000
 
 type Engine = {
   store: Map<string, unknown>
@@ -22,7 +22,7 @@ function engine(on: any, overrides: Partial<Engine> = {}): Engine {
     store: new Map(),
     runs: [],
     session: 'S1',
-    now: 100 * DAY,
+    now: 100,
     section: SECTION,
     toolText: 'Bound to library L-7B8AD5A2 (知衡).',
     toolError: false,
@@ -63,7 +63,7 @@ test('a successful bind places the shared-layer section last in the system promp
   const sections = await compose($)
   expect(sections.slice(0, -1)).toEqual(BASE)
   expect(sections.at(-1)).toEqual({ id: 'coglib:subject', text: SECTION, scope: 'session' })
-  expect(world.store.get('binding:S1')).toEqual({ library_id: 'L-7B8AD5A2', section: SECTION, recorded_at: 100 * DAY })
+  expect(world.store.get('section')).toEqual({ library_id: 'L-7B8AD5A2', section: SECTION, recorded_at: world.now })
 })
 
 test('a takeover still waiting for approval adds nothing until the bind succeeds', async ($, on) => {
@@ -91,28 +91,66 @@ test('a failed bind or an unreachable coglib-admin leaves the result and the pro
   expect(world.store.size).toBe(0)
 })
 
-test('the section belongs to its session only', async ($, on) => {
-  const world = engine(on)
-  await $.tool.call({ tool: BIND, name: '知衡' } as any)
-  world.session = 'S2'
-  expect(await compose($)).toEqual(BASE)
+test('a new session gets the project section on its first compose', async ($, on) => {
+  const world = engine(on, { session: 'S2' })
+  world.store.set('section', { library_id: 'L-1', section: SECTION, recorded_at: 10 })
+
+  expect(await compose($)).toEqual([...BASE, { id: 'coglib:subject', text: SECTION, scope: 'session' }])
+  expect(world.runs).toEqual([])
 })
 
-test('a resumed session gets a refreshed section, and old bindings are forgotten', async ($, on) => {
+test('compose finds a section written after it saw an empty store', async ($, on) => {
   const world = engine(on)
-  world.store.set('binding:S1', { library_id: 'L-1', section: 'old text', recorded_at: world.now - DAY })
-  world.store.set('binding:OLD', { library_id: 'L-2', section: 'stale', recorded_at: world.now - 31 * DAY })
-  world.store.set('unrelated', 1)
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-
-  expect([...world.store.keys()].sort()).toEqual(['binding:S1', 'unrelated'])
-  expect(world.runs.map(argv => argv.at(-1))).toEqual(['L-1'])
+  expect(await compose($)).toEqual(BASE)
+  world.store.set('section', { library_id: 'L-1', section: SECTION, recorded_at: 10 })
   expect((await compose($)).at(-1)?.text).toBe(SECTION)
 })
 
-test('a resumed session keeps its stored section when coglib-admin cannot refresh it', async ($, on) => {
-  const world = engine(on, { section: null })
-  world.store.set('binding:S1', { library_id: 'L-1', section: 'kept text', recorded_at: world.now })
+test('session start refreshes the project section and discards any legacy binding', async ($, on) => {
+  const world = engine(on)
+  world.store.set('section', { library_id: 'L-1', section: 'old text', recorded_at: 10 })
+  world.store.set('binding:S1', { library_id: 'L-2', section: 'legacy text', recorded_at: 20 })
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
-  expect((await compose($)).at(-1)?.text).toBe('kept text')
+
+  expect([...world.store.keys()]).toEqual(['section'])
+  expect(world.runs.map(argv => argv.at(-1))).toEqual(['L-1'])
+  expect(world.store.get('section')).toEqual({ library_id: 'L-1', section: SECTION, recorded_at: world.now })
+  expect((await compose($)).at(-1)?.text).toBe(SECTION)
+})
+
+test('session start keeps the stored section when coglib-admin cannot refresh it', async ($, on) => {
+  const world = engine(on, { section: null })
+  const stored = { library_id: 'L-1', section: 'kept text', recorded_at: 10 }
+  world.store.set('section', stored)
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+
+  expect(world.runs.map(argv => argv.at(-1))).toEqual(['L-1'])
+  expect(world.store.get('section')).toEqual(stored)
+  expect((await compose($)).at(-1)?.text).toBe(stored.section)
+})
+
+test('session start adopts the newest legacy binding and removes all per-session keys', async ($, on) => {
+  const world = engine(on, { section: null })
+  const newest = { library_id: 'L-2', section: 'newest text', recorded_at: 30 }
+  world.store.set('binding:S1', { library_id: 'L-1', section: 'first', recorded_at: 10 })
+  world.store.set('binding:S2', newest)
+  world.store.set('binding:S3', { library_id: 'L-3', section: 'older', recorded_at: 20 })
+  world.store.set('unrelated', 1)
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+
+  expect([...world.store.keys()].sort()).toEqual(['section', 'unrelated'])
+  expect(world.store.get('section')).toEqual(newest)
+  expect(world.runs.map(argv => argv.at(-1))).toEqual(['L-2'])
+  expect((await compose($)).at(-1)?.text).toBe(newest.section)
+})
+
+test('a rename refreshes the recorded library section', async ($, on) => {
+  const world = engine(on, { toolText: 'Renamed library L-1.' })
+  world.store.set('section', { library_id: 'L-1', section: 'old text', recorded_at: 10 })
+  const result = await $.tool.call({ tool: RENAME, name: '知衡' } as any)
+
+  expect(result.text).toBe(world.toolText)
+  expect(world.runs.map(argv => argv.at(-1))).toEqual(['L-1'])
+  expect(world.store.get('section')).toEqual({ library_id: 'L-1', section: SECTION, recorded_at: world.now })
+  expect((await compose($)).at(-1)?.text).toBe(SECTION)
 })

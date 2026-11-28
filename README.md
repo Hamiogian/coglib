@@ -121,7 +121,7 @@ coglib-admin stop-daemon
 ./adapters/agy/coglib-hook install --project /path/to/project --workspace /path/to/workspace
 ```
 
-- Claude Code：把 mod 复制到项目的 `.claude/skills/coglib/`（绑定成功后用 `prompt.compose` 把系统段追加到系统提示末尾），并移除 v2.0 写入 `.claude/settings.json` 的 coglib hooks 与 `CLAUDE.md` 中的规则块。MCP 服务仍使用用户级注册。
+- Claude Code：把 mod 复制到项目的 `.claude/skills/coglib/`（用 `prompt.compose` 把本项目最近绑定的库的系统段放在每个会话系统提示的末尾，从第一次请求起；绑定或改名在下一个会话或压缩后生效，因为 Claude Code 对已发出的系统提示逐字节复用），并移除 v2.0 写入 `.claude/settings.json` 的 coglib hooks 与 `CLAUDE.md` 中的规则块。MCP 服务仍使用用户级注册。
 - Codex：在 `.codex/hooks.json` 注册 PostToolUse（绑定后）与 SessionStart（resume/compact）hooks，以 developer 上下文注入系统段；补齐缺失的 coglib MCP 注册；在 `AGENTS.md` 写入条件式锚点。项目须为 Codex 的受信任项目，hooks 须经用户信任。
 - Antigravity：生成工作区插件 `.agent/plugins/coglib/`（plugin.json、mcp_config.json、hooks.json、rules/AGENTS.md），并移除 v2.0 写入 `.agent/hooks.json` 的分组与 `GEMINI.md` 中的规则块。
 

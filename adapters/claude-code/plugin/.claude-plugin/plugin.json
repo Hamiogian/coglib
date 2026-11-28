@@ -1,5 +1,5 @@
 {
   "name": "coglib",
   "version": "2.1.0",
-  "description": "Places the bound coglib library's attention brief and contract card in the system prompt."
+  "description": "Places the attention brief and contract card of the project's coglib library (the one last bound here) in every session's system prompt."
 }
