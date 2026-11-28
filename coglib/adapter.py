@@ -1,6 +1,7 @@
 """Project installers and session hooks for coglib harnesses."""
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -14,7 +15,7 @@ import tempfile
 import time
 import tomllib
 
-from .contract import ADAPTER_TEXTS
+from .contract import ADAPTER_TEXTS, SERVER_VERSION
 
 _BIN = Path(__file__).resolve().with_name("bin")
 _ADAPTERS = _BIN.parents[1] / "adapters"
@@ -32,6 +33,10 @@ _PROJECT_FILES = {
     "codex": (".codex/hooks.json", "AGENTS.md"),
     "agy": (".agent/hooks.json", "GEMINI.md"),
 }
+# Where each harness's plugin lives in a project. Claude Code loads a plugin from the project's skills folder; agy
+# loads workspace plugins from .agent/plugins. Codex has no project-level plugin: its project hooks are the adapter.
+_PLUGIN_DIRS = {"claude-code": ".claude/skills/coglib", "agy": ".agent/plugins/coglib"}
+_AGY_GROUP = "coglib-adapter"
 _RULES_BEGIN = "<!-- coglib:begin -->"
 _RULES_END = "<!-- coglib:end -->"
 _RULES_BLOCK = re.compile(rf"^{_RULES_BEGIN}\r?$.*?^{_RULES_END}(?=\r?$)", re.MULTILINE | re.DOTALL)
@@ -72,7 +77,7 @@ def _admin(workspace: Path, *args: str) -> dict:
 
 def get_brief(workspace: Path, library_id: str) -> dict:
     result = _admin(workspace, "brief", library_id)
-    if not isinstance(result["brief"], str):
+    if not isinstance(result["brief"], str) or not isinstance(result["system_section"], str):
         raise ValueError("Invalid attention brief")
     return result
 
@@ -125,7 +130,7 @@ def _session_hook(harness: str, command: str, workspace: Path, payload: dict) ->
         if payload.get("tool_name") != _BIND_TOOL or not (library_id := parse_bind_result(payload.get("tool_response"))):
             return None
         record_binding(workspace, harness, payload["session_id"], library_id)
-        return _context("PostToolUse", get_brief(workspace, library_id)["brief"])
+        return _context("PostToolUse", get_brief(workspace, library_id)["system_section"])
     if command == "session-start" and payload.get("source") not in ("compact", "resume"):
         return None
     binding = lookup_binding(workspace, harness, payload["session_id"])
@@ -133,10 +138,10 @@ def _session_hook(harness: str, command: str, workspace: Path, payload: dict) ->
         return None
     library_id = binding["library_id"]
     brief = get_brief(workspace, library_id)
-    identity = {"library_name": brief["library_name"] or library_id, "library_id": library_id}
     if command == "pre-compact":
+        identity = {"library_name": brief["library_name"] or library_id, "library_id": library_id}
         return ADAPTER_TEXTS["precompact"].format(**identity)
-    return _context("SessionStart", ADAPTER_TEXTS["resume"].format(**identity) + "\n\n" + brief["brief"])
+    return _context("SessionStart", brief["system_section"])
 
 
 def _agy_pre_invocation(workspace: Path, path: Path) -> dict | None:
@@ -162,9 +167,9 @@ def _agy_pre_invocation(workspace: Path, path: Path) -> dict | None:
         )
     if library is None or (library["binding_status"], library["session_liveness"]) != ("bound", "online"):
         return None
-    brief = get_brief(workspace, library["library_id"])["brief"]
+    section = get_brief(workspace, library["library_id"])["system_section"]
     _write_record(path, record | {"injected": True})
-    return {"injectSteps": [{"systemMessage": {"systemMessage": brief}}]}
+    return {"injectSteps": [{"systemMessage": {"systemMessage": section}}]}
 
 
 def _agy_bind_args(tool: dict) -> dict | None:
@@ -218,34 +223,18 @@ def _merge_matcher(hooks: dict, event: str, matcher: str, handler: dict) -> None
         groups.append({"matcher": matcher, "hooks": [handler]})
 
 
-def _install_hooks(harness: str, path: Path, workspace: Path) -> None:
+def _install_codex_hooks(path: Path, workspace: Path) -> None:
     config = _read_json(path, {})
     original = json.dumps(config, ensure_ascii=False, indent=2)
-    hook = shlex.quote(str(_ADAPTERS / harness / "coglib-hook"))
+    hook = shlex.quote(str(_ADAPTERS / "codex" / "coglib-hook"))
     quoted_workspace = shlex.quote(str(workspace))
 
     def handler(command: str) -> dict:
         return {"type": "command", "command": f"{hook} {command} --workspace {quoted_workspace}"}
 
-    if harness == "agy":
-        hooks = config.setdefault("coglib-adapter", {"enabled": True})
-        _merge_matcher(hooks, "PostToolUse", "bind_library|call_mcp_tool", handler("post-tool-use"))
-        invocation = hooks.setdefault("PreInvocation", [])
-        entry = handler("pre-invocation")
-        if entry not in invocation:
-            invocation.append(entry)
-    else:
-        hooks = config.setdefault("hooks", {})
-        if harness == "claude-code":
-            example = _read_json(_ADAPTERS / harness / "settings.example.json")
-            for event, groups in example["hooks"].items():
-                for group in groups:
-                    for entry in group["hooks"]:
-                        entry["command"] = entry["command"].format(hook=hook, workspace=quoted_workspace)
-                        _merge_matcher(hooks, event, group["matcher"], entry)
-        else:
-            _merge_matcher(hooks, "PostToolUse", _BIND_TOOL, handler("post-tool-use"))
-            _merge_matcher(hooks, "SessionStart", "resume|compact", handler("session-start"))
+    hooks = config.setdefault("hooks", {})
+    _merge_matcher(hooks, "PostToolUse", _BIND_TOOL, handler("post-tool-use"))
+    _merge_matcher(hooks, "SessionStart", "resume|compact", handler("session-start"))
     updated = json.dumps(config, ensure_ascii=False, indent=2)
     if updated != original:
         path.write_text(updated + "\n", encoding="utf-8")
@@ -262,6 +251,127 @@ def _install_rules(path: Path) -> None:
         path.write_bytes(updated.encode("utf-8"))
 
 
+def _remove_rules(path: Path) -> None:
+    """Drop the coglib block from a rules file whose role a plugin has taken over, with the blank line before it."""
+    if not path.exists():
+        return
+    original = path.read_bytes().decode("utf-8")
+    updated = re.sub(rf"(?:\r?\n)?{_RULES_BLOCK.pattern}\r?\n?", "", original, count=1, flags=re.MULTILINE | re.DOTALL)
+    if updated != original:
+        path.write_bytes(updated.encode("utf-8"))
+
+
+def _is_coglib_handler(handler, harness: str) -> bool:
+    command = handler.get("command") if isinstance(handler, dict) else None
+    try:
+        return isinstance(command, str) and shlex.split(command)[:1] == [str(_ADAPTERS / harness / "coglib-hook")]
+    except ValueError:
+        return False
+
+
+def _remove_claude_hooks(path: Path) -> None:
+    """Remove the v2.0 coglib command hooks from Claude Code settings; the plugin replaces them."""
+    config = _read_json(path)
+    if not config or not isinstance(config.get("hooks"), dict):
+        return
+    hooks = config["hooks"]
+    for event in list(hooks):
+        groups = []
+        for group in hooks[event]:
+            handlers = [entry for entry in group.get("hooks", []) if not _is_coglib_handler(entry, "claude-code")]
+            if handlers:
+                groups.append(group | {"hooks": handlers})
+        if groups:
+            hooks[event] = groups
+        else:
+            del hooks[event]
+    if not hooks:
+        del config["hooks"]
+    if config != _read_json(path):
+        path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+@contextmanager
+def _replace_tree(source: Path, target: Path, skip):
+    """Install a fresh copy of a plugin folder, swapping it in whole so a running host never sees half of it."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".coglib-", dir=target.parent))
+    try:
+        for item in sorted(source.rglob("*")):
+            relative = item.relative_to(source)
+            if skip(relative):
+                continue
+            destination = staging / relative
+            if item.is_dir():
+                destination.mkdir(parents=True, exist_ok=True)
+            else:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(item.read_bytes())
+        yield staging
+        if target.exists():
+            retired = Path(tempfile.mkdtemp(prefix=".coglib-old-", dir=target.parent))
+            target.replace(retired / target.name)
+            staging.replace(target)
+            _remove_tree(retired)
+        else:
+            staging.replace(target)
+    finally:
+        if staging.exists():
+            _remove_tree(staging)
+
+
+def _remove_tree(path: Path) -> None:
+    for item in sorted(path.rglob("*"), reverse=True):
+        item.rmdir() if item.is_dir() and not item.is_symlink() else item.unlink()
+    path.rmdir()
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _install_claude_plugin(project: Path, workspace: Path) -> None:
+    source = _ADAPTERS / "claude-code" / "plugin"
+    skip = lambda relative: relative.name.endswith(".test.ts") or relative.parts[:2] == (".claude-plugin", "types")
+    config = {"admin": str(_BIN / "coglib-admin"), "workspace": str(workspace)}
+    with _replace_tree(source, project / _PLUGIN_DIRS["claude-code"], skip) as staging:
+        _write_text(staging / "coglib.json", json.dumps(config, ensure_ascii=False, indent=2) + "\n")
+    _remove_claude_hooks(project / _PROJECT_FILES["claude-code"][0])
+    _remove_rules(project / _PROJECT_FILES["claude-code"][1])
+
+
+def _install_agy_plugin(project: Path, workspace: Path) -> None:
+    target = project / _PLUGIN_DIRS["agy"]
+    hook = shlex.quote(str(_ADAPTERS / "agy" / "coglib-hook"))
+    quoted_workspace = shlex.quote(str(workspace))
+
+    def handler(command: str) -> dict:
+        return {"type": "command", "command": f"{hook} {command} --workspace {quoted_workspace}"}
+
+    hooks = {_AGY_GROUP: {
+        "enabled": True,
+        "PostToolUse": [{"matcher": "bind_library|call_mcp_tool", "hooks": [handler("post-tool-use")]}],
+        "PreInvocation": [handler("pre-invocation")],
+    }}
+    mcp = {"mcpServers": {"coglib": {"command": str(_BIN / "coglib-mcp"), "args": ["--workspace", str(workspace)]}}}
+    existing_mcp = _read_json(target / "mcp_config.json")
+    if isinstance(existing_mcp, dict) and "coglib" in existing_mcp.get("mcpServers", {}):
+        mcp = existing_mcp
+    with _replace_tree(_ADAPTERS / "agy", target, lambda relative: True) as staging:
+        manifest = {"name": "coglib", "version": SERVER_VERSION, "description": "coglib harness adapter for agy."}
+        _write_text(staging / "plugin.json", json.dumps(manifest, indent=2) + "\n")
+        _write_text(staging / "mcp_config.json", json.dumps(mcp, ensure_ascii=False, indent=2) + "\n")
+        _write_text(staging / "hooks.json", json.dumps(hooks, ensure_ascii=False, indent=2) + "\n")
+        _write_text(staging / "rules" / "AGENTS.md", ADAPTER_TEXTS["rules_anchor"] + "\n")
+    # Retire the v2.0 workspace-level wiring that the plugin now carries.
+    workspace_hooks = project / _PROJECT_FILES["agy"][0]
+    config = _read_json(workspace_hooks)
+    if isinstance(config, dict) and config.pop(_AGY_GROUP, None) is not None:
+        workspace_hooks.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _remove_rules(project / _PROJECT_FILES["agy"][1])
+
+
 def _install_codex_mcp(path: Path, workspace: Path) -> None:
     original = path.read_bytes() if path.exists() else b""
     if "coglib" in tomllib.loads(original.decode("utf-8")).get("mcp_servers", {}):
@@ -276,12 +386,15 @@ def _install_codex_mcp(path: Path, workspace: Path) -> None:
 
 
 def _install(harness: str, project: Path, workspace: Path) -> None:
+    if harness == "claude-code":
+        return _install_claude_plugin(project, workspace)
+    if harness == "agy":
+        return _install_agy_plugin(project, workspace)
     config, rules = _PROJECT_FILES[harness]
     path = project / config
     path.parent.mkdir(parents=True, exist_ok=True)
-    _install_hooks(harness, path, workspace)
-    if harness == "codex":
-        _install_codex_mcp(path.with_name("config.toml"), workspace)
+    _install_codex_hooks(path, workspace)
+    _install_codex_mcp(path.with_name("config.toml"), workspace)
     _install_rules(project / rules)
 
 

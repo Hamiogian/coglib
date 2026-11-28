@@ -50,15 +50,15 @@ class MCPEndToEndTests(DaemonTestCase):
         })
         self.assertEqual(initialize, {
             "protocolVersion": "2025-06-18",
-            "serverInfo": {"name": "coglib", "version": "2.0.0"},
+            "serverInfo": {"name": "coglib", "version": "2.1.0"},
             "capabilities": {"tools": {"listChanged": False}},
             "instructions": CONTRACT["initialize_instructions"],
         })
         frontend.send("notifications/initialized", notification=True)
         self.assertEqual(frontend.call("ping"), {})
         tools = frontend.call("tools/list")["tools"]
-        readonly = {"coglib_guide", "list_libraries", "view_index", "search_entries"}
-        self.assertEqual(len(tools), 10)
+        readonly = {"coglib_guide", "list_libraries", "view_index", "search_entries", "list_reviews"}
+        self.assertEqual(len(tools), 20)
         self.assertEqual({tool["name"] for tool in tools if tool.get("annotations", {}).get("readOnlyHint") is True},
                          readonly)
         expected = {
@@ -67,7 +67,7 @@ class MCPEndToEndTests(DaemonTestCase):
                 "inputSchema": contract.wire_input_schema(tool["inputSchema"]),
                 **({"annotations": {"readOnlyHint": True}} if tool["name"] in readonly else {}),
             }
-            for tool in CONTRACT["tools"]
+            for tool in contract.TOOLS
         }
         self.assertEqual({tool["name"]: tool for tool in tools}, expected)
         for tool in tools:
@@ -85,15 +85,15 @@ class MCPEndToEndTests(DaemonTestCase):
         self.assertEqual(self.assert_tool(frontend, "list_libraries", {}), {"libraries": []})
         binding = self.assert_tool(frontend, "bind_library", {"name": "认识🙂"})
         self.assertEqual(binding, {"status": "bound", "library_name": "认识🙂", "library_id": binding["library_id"]})
-        self.assertEqual(self.assert_tool(frontend, "manage_concept", {
-            "action": "create", "concept_ip": "A", "name": "A", "understanding": "主题",
-        }), {"action": "create", "revision": 1, "concepts": [CONCEPT_A]})
+        self.assertEqual(self.assert_tool(frontend, "create_concept", {
+            "concept_ip": "A", "name": "A", "understanding": "主题",
+        }), {"action": "create", "concept_ip": "A", "revision": 1, "concepts": [CONCEPT_A | {"entry_count": 0}]})
         fields = ENTRY | {"belief": "完整信念🙂", "confidence": "high"}
-        receipt = self.assert_tool(frontend, "write_entry", {"action": "create", "entry_ip": "A-1", **fields})
+        receipt = self.assert_tool(frontend, "create_entry", {"entry_ip": "A-1", **fields})
         self.assertEqual(receipt, {
             "entry_ip": "A-1", "status": "create", "revision": 2, "references": [], "affected_references": [],
             "field_lengths": {field: len(fields[field]) for field in ("belief", "explanation", "evidence_chain")},
-            "concepts": [CONCEPT_A],
+            "concepts": [CONCEPT_A | {"entry_count": 1}],
         })
         self.assertEqual(self.assert_tool(frontend, "query_entry", {"entry_ip": "A-1"}),
                          {"entry_ip": "A-1", "concept_ip": "A", **fields, "pending_reviews": [],
@@ -131,11 +131,11 @@ class MCPEndToEndTests(DaemonTestCase):
         for invalid in ({"name": "\t　"}, rename | {"library_id": library_id}):
             self.assert_tool(frontend, "rename_library", invalid, code="INVALID_ARGUMENT")
         path = self.library_path(library_id)
-        self.assert_tool(frontend, "manage_concept", {
-            "action": "create", "concept_ip": "A", "name": "A", "understanding": "方法",
+        self.assert_tool(frontend, "create_concept", {
+            "concept_ip": "A", "name": "A", "understanding": "方法",
         })
-        self.assert_tool(frontend, "write_entry", {
-            "action": "create", "entry_ip": "A-1", "request_id": "write-once", **ENTRY,
+        self.assert_tool(frontend, "create_entry", {
+            "entry_ip": "A-1", "request_id": "write-once", **ENTRY,
         })
         before = self.admin("inspect", library_id)
         mru = db_rows(path, "SELECT family_ip, last_used_seq FROM families")
@@ -316,7 +316,7 @@ class AdminCLITests(DaemonTestCase):
             db.execute("UPDATE meta SET value = '1.0.1' WHERE key = 'schema_version'")
         rename = {"name": "当前名称", "request_id": "rename-after-snapshot"}
         receipt = owner.call_tool("rename_library", rename)
-        owner.call_tool("write_entry", {"action": "update", "entry_ip": "A-1", "belief": "新的信条"})
+        owner.call_tool("update_entry", {"entry_ip": "A-1", "belief": "新的信条"})
         self.admin("restore", library_id, snapshot, "--yes")
         index = owner.call_tool("view_index", {})
         inspected = self.admin("inspect", library_id)
@@ -427,7 +427,7 @@ class AdminCLITests(DaemonTestCase):
         self.library(name="Unrelated")
         log = self.admin("log", library_id)
         self.assertEqual([row["timestamp"] for row in log], sorted(row["timestamp"] for row in log))
-        self.assertEqual([row["tool"] for row in log if row["source"] == "library"], ["manage_concept", "write_entry"])
+        self.assertEqual([row["tool"] for row in log if row["source"] == "library"], ["create_concept", "create_entry"])
         registry_rows = [row for row in log if row["source"] == "registry"]
         self.assertEqual([row["action"] for row in registry_rows],
                          ["create_library", "request_takeover", "deny_request",
@@ -461,7 +461,7 @@ class AdminCLITests(DaemonTestCase):
         self.assertEqual(result["revision"], inspect["revision"] + 1)
         self.assertEqual(engine.admin_entry("A-1")["belief"], "admin edit")
         latest, *past = engine.admin_log()
-        self.assertEqual((latest["actor"], latest["tool"], latest["action"]), ("admin", "write_entry", "update"))
+        self.assertEqual((latest["actor"], latest["tool"], latest["action"]), ("admin", "update_entry", "update"))
         self.assertEqual(past, audit)
 
     def test_force_unbind_requires_confirmation_backs_up_and_next_session_needs_approval(self):
@@ -501,7 +501,7 @@ class AdminCLITests(DaemonTestCase):
     def test_restore_online_keeps_audit_and_idempotency_advances_generation_and_stales_cursor(self):
         owner, library_id = self.library()
         self.seed(owner, belief="original needle")
-        owner.call_tool("write_entry", {"action": "create", "entry_ip": "A-2", **ENTRY, "belief": "another needle"})
+        owner.call_tool("create_entry", {"entry_ip": "A-2", **ENTRY, "belief": "another needle"})
         path = self.library_path(library_id)
         engine = LibraryEngine(path, library_id)
         # Pin a read transaction before a daemon write. The old and new views
@@ -510,15 +510,15 @@ class AdminCLITests(DaemonTestCase):
             observer.execute("BEGIN")
             query = "SELECT belief FROM entries WHERE entry_number = 1"
             self.assertEqual(observer.execute(query).fetchone(), ("original needle",))
-            owner.call_tool("write_entry", {"action": "update", "entry_ip": "A-1", "belief": "saved needle"})
+            owner.call_tool("update_entry", {"entry_ip": "A-1", "belief": "saved needle"})
             self.assertEqual(observer.execute(query).fetchone(), ("original needle",))
             self.assertGreater(path.with_name(path.name + "-wal").stat().st_size, 0)
             snapshot = Path(self.admin("snapshot", library_id)["snapshot_path"])
             self.assertEqual(db_rows(snapshot, query), [("saved needle",)])
             observer.rollback()
 
-            write = {"action": "update", "entry_ip": "A-1", "belief": "latest needle", "request_id": "post-snapshot"}
-            receipt = owner.call_tool("write_entry", write)
+            write = {"entry_ip": "A-1", "belief": "latest needle", "request_id": "post-snapshot"}
+            receipt = owner.call_tool("update_entry", write)
             cursor = owner.call_tool("search_entries", {"query": "needle", "limit": 1})["cursor"]
             self.assertIsNotNone(cursor)
             pre_restore = engine.admin_inspect()
@@ -552,7 +552,7 @@ class AdminCLITests(DaemonTestCase):
         self.assertEqual(db_rows(path, "SELECT * FROM idempotency_records"), records)
         self.assert_error("STALE_CURSOR", owner.call_tool, "search_entries",
                           {"query": "needle", "limit": 1, "cursor": cursor})
-        self.assertEqual(owner.call_tool("write_entry", write), receipt)
+        self.assertEqual(owner.call_tool("update_entry", write), receipt)
         self.assertEqual(engine.admin_inspect(), after)
         self.assertEqual(engine.admin_entry("A-1")["belief"], "saved needle")
         self.assertEqual(engine.admin_log(), [latest, *past])
@@ -698,10 +698,10 @@ class RestoreSerializationTests(IsolatedTestCase):
         owner = service.open_session(server)
         self.addCleanup(service.close_session, owner)
         library_id = service.tool(owner, "bind_library", {})["library_id"]
-        service.tool(owner, "manage_concept", {"action": "create", "concept_ip": "A", "name": "A", "understanding": "topic"})
-        service.tool(owner, "write_entry", {"action": "create", "entry_ip": "A-1", **ENTRY, "belief": "saved"})
+        service.tool(owner, "create_concept", {"concept_ip": "A", "name": "A", "understanding": "topic"})
+        service.tool(owner, "create_entry", {"entry_ip": "A-1", **ENTRY, "belief": "saved"})
         snapshot = service.admin("admin_snapshot", {"library_id": library_id})["snapshot_path"]
-        service.tool(owner, "write_entry", {"action": "update", "entry_ip": "A-1", "belief": "latest"})
+        service.tool(owner, "update_entry", {"entry_ip": "A-1", "belief": "latest"})
 
         first_reading, release_first, restore_queued = Event(), Event(), Event()
         restoring, release_restore, last_queued, last_reading = Event(), Event(), Event(), Event()

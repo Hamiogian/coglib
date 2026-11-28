@@ -54,6 +54,10 @@ def _parser() -> argparse.ArgumentParser:
     ):
         commands.add_parser(name, help=help_text).add_argument("library_id")
 
+    commands.choices["brief"].add_argument(
+        "--system-section", action="store_true",
+        help="Print the full system-level section that harness plugins place, instead of the brief alone.",
+    )
     commands.choices["entry"].add_argument("entry_ip")
     search = commands.choices["search"]
     search.add_argument("query")
@@ -187,7 +191,7 @@ def _run(args, workspace: Path):
         return client.request(method, **{key: value for key, value in params.items() if value is not None})
 
 
-def _print_result(command: str, result) -> None:
+def _print_result(command: str, result, *, system_section: bool = False) -> None:
     if command == "status":
         state = f'running (PID {result["pid"]})' if result["running"] else "stopped"
         print(_sanitize_terminal_text(result["workspace"]))
@@ -216,7 +220,8 @@ def _print_result(command: str, result) -> None:
     elif command == "stop-daemon":
         print("Daemon stopped." if result["status"] == "stopped" else "Daemon is already stopped.")
     elif command == "brief":
-        print("\n".join(_sanitize_terminal_text(line) for line in result["brief"].split("\n")))
+        text = result["system_section"] if system_section else result["brief"]
+        print("\n".join(_sanitize_terminal_text(line) for line in text.split("\n")))
     else:
         pprint(result, sort_dicts=False)
 
@@ -241,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     if json_output:
         print(json.dumps(result, ensure_ascii=False))
     else:
-        _print_result(args.command, result)
+        _print_result(args.command, result, system_section=getattr(args, "system_section", False))
     return 0
 
 

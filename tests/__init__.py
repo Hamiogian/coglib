@@ -249,11 +249,11 @@ class DaemonTestCase(IsolatedTestCase):
         return MCPProcess(process, framed)
 
     def seed(self, client, concept_ip="A", *, entry_ip=None, **fields):
-        client.call_tool("manage_concept", {
-            "action": "create", "concept_ip": concept_ip, "name": concept_ip, "understanding": f"topic {concept_ip}",
+        client.call_tool("create_concept", {
+            "concept_ip": concept_ip, "name": concept_ip, "understanding": f"topic {concept_ip}",
         })
         if entry_ip is None:
             entry_ip = f"{concept_ip}-1"
-        return client.call_tool("write_entry", {
-            "action": "create", "entry_ip": entry_ip, **(ENTRY | fields),
+        return client.call_tool("create_entry", {
+            "entry_ip": entry_ip, **(ENTRY | fields),
         })

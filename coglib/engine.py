@@ -10,17 +10,28 @@ import sqlite3
 from uuid import uuid4
 
 from . import errors as codes
-from .contract import AUTO_REWRITE_NOTICE, RECEIPT_HINTS, REQUIREMENTS, RETAINED_FIELDS_NOTICE, error, validate_tool_args
+from .contract import (
+    AUTO_REWRITE_NOTICE, CONCEPT_CAPACITY, RECEIPT_HINTS, REQUIREMENTS, RETAINED_FIELDS_NOTICE, error, validate_tool_args,
+)
 from .store import append_audit, json_text, metadata, now, record_request, request_receipt, set_meta, transaction
 from .tokens import extract_references, rewrite_references_single_pass, validate_entry_ip, validate_non_blank_text
 
 _PROSE_FIELDS = tuple(REQUIREMENTS["reference_backpropagation"]["tokenizer"]["fields"])
 _CONTENT_FIELDS = ("belief", "confidence", "explanation", "evidence_chain")
 _FIELD_LIMITS = REQUIREMENTS["writing_and_concept_rules"]["rewrite_length_preflight"]["limits_in_unicode_code_points"]
-_CAPACITY = REQUIREMENTS["capacity_per_concept"]
 _DEFAULT_EXPANSION = REQUIREMENTS["max_expanded_concepts"]
 _SEARCH_FIELDS = tuple(REQUIREMENTS["search_fields"])
 _ASCII_CASE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+ENTRY_ACTIONS = {
+    "create_entry": "create", "update_entry": "update", "delete_entry": "delete", "ack_review": "ack_review",
+}
+CONCEPT_ACTIONS = {
+    "create_concept": "create", "update_concept": "update", "readdress_concept": "readdress",
+    "delete_concept": "delete", "move_entry": "move_entry", "differentiate_concept": "differentiate",
+    "merge_concept": "merge",
+}
+WRITE_ACTIONS = ENTRY_ACTIONS | CONCEPT_ACTIONS
 
 _ENTRY_ADDRESSES = """
 WITH addressed AS (
@@ -69,15 +80,20 @@ def _related(db: sqlite3.Connection, concept_id: str) -> list[dict]:
     return [{"concept_ip": row["concept_ip"], "name": row["name"]} for row in rows]
 
 
-def _concept_views(db: sqlite3.Connection, concept_ids) -> list[dict]:
+def _concept_views(db: sqlite3.Connection, concept_ids, *, with_entry_count: bool = False) -> list[dict]:
     """The concepts a result touches, each with its related concepts (the focal-concept rule)."""
     views = []
     for concept_id in dict.fromkeys(concept_ids):
         row = db.execute(_CONCEPT_SELECT + " WHERE object_id = ?", (concept_id,)).fetchone()
         if row is not None:
-            views.append({
+            view = {
                 "concept_ip": row["concept_ip"], "name": row["name"], "related_concepts": _related(db, concept_id),
-            })
+            }
+            if with_entry_count:
+                view["entry_count"] = db.execute(
+                    "SELECT COUNT(*) FROM entries WHERE family_object_id = ?", (concept_id,),
+                ).fetchone()[0]
+            views.append(view)
     return views
 
 
@@ -548,16 +564,18 @@ def _relocate(db: sqlite3.Connection, args: dict, revision: int) -> tuple[dict, 
     }
     moved_ids = {row["object_id"] for row in moving}
     target_id = source_id if action == "readdress" else None
+    entry_count = 0
+    projected_count = len(moving)
     if new_concept:
         _check_new_concept(db, destination)
-        count = len(moving)
     else:
         target_id = _concept(db, destination)["object_id"]
         existing = _concept_entries(db, target_id)
-        count = len(moving) + sum(row["object_id"] not in moved_ids for row in existing)
+        entry_count = len(existing)
+        projected_count += sum(row["object_id"] not in moved_ids for row in existing)
     _preflight_destinations(db, destination, moving, numbers, new_concept)
-    if count > _CAPACITY:
-        raise error(codes.CONCEPT_FULL, concept_ip=destination)
+    if projected_count > CONCEPT_CAPACITY:
+        raise error(codes.CONCEPT_FULL, concept_ip=destination, entry_count=entry_count)
 
     mapping = {}
     for row in moving:
@@ -623,6 +641,12 @@ class LibraryEngine:
                 "library_id": identity["library_id"], "library_name": identity["library_name"],
                 **_index(db, expanded_concepts),
             }
+
+    def list_reviews(self) -> dict:
+        """List every pending review without changing library usage or content state."""
+        validate_tool_args("list_reviews", {})
+        with transaction(self.db_path) as db:
+            return {"pending_reviews": _reviews(db)}
 
     def query_concept(self, concept_ip: str) -> dict:
         validate_tool_args("query_concept", {"concept_ip": concept_ip})
@@ -693,23 +717,28 @@ class LibraryEngine:
                 concept_ids.append(row["family_object_id"])
             return {"results": results, "concepts": _concept_views(db, concept_ids), "cursor": next_cursor}
 
-    def _mutate(self, tool: str, args: dict, actor: str, apply) -> dict:
+    def mutate(self, tool: str, args: dict, *, actor: str = "ai") -> dict:
         validate_tool_args(tool, args)
         validate_non_blank_text(actor, "actor")
+        action = WRITE_ACTIONS[tool]
+        apply = self._write_entry if tool in ENTRY_ACTIONS else self._manage_concept
         with transaction(self.db_path, write=True) as db:
             receipt = request_receipt(db, tool, args)
             if receipt is None:
-                receipt, audit = apply(db, args)
+                receipt, audit = apply(db, {**args, "action": action})
                 if audit:
-                    append_audit(db, actor, tool, args["action"], receipt)
+                    append_audit(db, actor, tool, action, receipt)
                 record_request(db, tool, args, receipt)
+            if tool in CONCEPT_ACTIONS:
+                subject_field = "entry_ip" if tool == "move_entry" else "concept_ip"
+                receipt.setdefault(subject_field, args[subject_field])
             if reminder := _reviews(db):
                 receipt["pending_reviews_reminder"] = reminder
             return receipt
 
     def write_entry(self, action: str | None = None, entry_ip: str | None = None, *, actor: str = "ai", **fields) -> dict:
-        args = {"action": action, "entry_ip": entry_ip, **fields}
-        return self._mutate("write_entry", args, actor, self._write_entry)
+        tool = next((name for name, value in ENTRY_ACTIONS.items() if value == action), None)
+        return self.mutate(tool, {"entry_ip": entry_ip, **fields}, actor=actor)
 
     def _write_entry(self, db: sqlite3.Connection, args: dict) -> tuple[dict, bool]:
         action = args["action"]
@@ -719,10 +748,17 @@ class LibraryEngine:
         if action == "create":
             concept_ip, number = validate_entry_ip(entry_ip)
             concept_id = _concept(db, concept_ip)["object_id"]
-            if len(_concept_entries(db, concept_id)) >= _CAPACITY:
-                raise error(codes.CONCEPT_FULL, concept_ip=concept_ip)
-            if _entry_at(db, concept_ip, number) is not None:
-                raise error(codes.ADDRESS_OCCUPIED, entry_ip=entry_ip)
+            entries = _concept_entries(db, concept_id)
+            if len(entries) >= CONCEPT_CAPACITY:
+                raise error(codes.CONCEPT_FULL, concept_ip=concept_ip, entry_count=len(entries))
+            unavailable = {row["entry_ip"] for row in entries}
+            if entry_ip in unavailable:
+                unavailable.update(_black_ips(db, concept_ip))
+                next_number = next(
+                    candidate for candidate in range(1, len(unavailable) + 2)
+                    if f"{concept_ip}-{candidate}" not in unavailable
+                )
+                raise error(codes.ADDRESS_OCCUPIED, entry_ip=entry_ip, next_free_entry_ip=f"{concept_ip}-{next_number}")
             if _is_locked(db, entry_ip):
                 raise error(codes.BLACK_IP_LOCKED, entry_ip=entry_ip)
 
@@ -737,7 +773,7 @@ class LibraryEngine:
                 revision=_advance_content(db, [concept_id]),
                 field_lengths={field: len(args[field]) for field in _PROSE_FIELDS},
                 references=_write_reference_summary(db, entry_id), affected_references=[],
-                concepts=_concept_views(db, [concept_id]),
+                concepts=_concept_views(db, [concept_id], with_entry_count=True),
             )
             return result, True
 
@@ -747,7 +783,7 @@ class LibraryEngine:
         if action == "delete":
             result["affected_references"] = _delete_entries(db, {entry_id})
             result["revision"] = _advance_content(db, [concept_id])
-            result["concepts"] = _concept_views(db, [concept_id])
+            result["concepts"] = _concept_views(db, [concept_id], with_entry_count=True)
             return result, True
         if action == "ack_review":
             _ack_review(db, entry, args.get("target_ip"))
@@ -764,7 +800,8 @@ class LibraryEngine:
             )
             _replace_submitted_references(db, entry_id, references)
             _clear_updated_entry_reviews(db, entry_id)
-            affected = _propagate(db, {entry_id}, deleted=False)
+            if "belief" in changes or "confidence" in changes:
+                affected = _propagate(db, {entry_id}, deleted=False)
             result["revision"] = _advance_content(db, [concept_id])
             if "belief" in changes:
                 retained = [field for field in ("explanation", "evidence_chain") if field not in args]
@@ -774,17 +811,22 @@ class LibraryEngine:
         result.update(
             field_lengths={field: len(args.get(field, entry[field])) for field in _PROSE_FIELDS},
             references=_write_reference_summary(db, entry_id), affected_references=affected,
-            concepts=_concept_views(db, [concept_id]),
+            concepts=_concept_views(db, [concept_id], with_entry_count=True),
         )
         return result, bool(changes)
 
     def manage_concept(self, action: str | None = None, *, actor: str = "ai", **fields) -> dict:
-        return self._mutate("manage_concept", {"action": action, **fields}, actor, self._manage_concept)
+        tool = next((name for name, value in CONCEPT_ACTIONS.items() if value == action), None)
+        return self.mutate(tool, fields, actor=actor)
 
     def _manage_concept(self, db: sqlite3.Connection, args: dict) -> tuple[dict, bool]:
         action = args["action"]
         revision = metadata(db)["revision"]
         result = {"action": action, "revision": revision}
+        if action == "move_entry":
+            result["entry_ip"] = args["entry_ip"]
+        else:
+            result["concept_ip"] = args["concept_ip"]
         if action == "create":
             ip = args["concept_ip"]
             _check_new_concept(db, ip)
@@ -800,7 +842,7 @@ class LibraryEngine:
             changes = {field: args[field] for field in columns if field in args and args[field] != concept[field]}
             focal = [concept_id]
             if not changes:
-                result["concepts"] = _concept_views(db, focal)
+                result["concepts"] = _concept_views(db, focal, with_entry_count=True)
                 return result, False
             assignments = ", ".join(f"{columns[field]} = ?" for field in changes)
             db.execute(
@@ -824,7 +866,7 @@ class LibraryEngine:
             details, touched, focal, changed = _relocate(db, args, revision + 1)
             result.update(details)
             if not changed:
-                result["concepts"] = _concept_views(db, focal)
+                result["concepts"] = _concept_views(db, focal, with_entry_count=True)
                 return result, False
             if action == "differentiate":
                 _note_duplicate_name(db, result, args["name"], focal[1])
@@ -837,7 +879,7 @@ class LibraryEngine:
                 ))
         result["revision"] = _advance_content(db, touched)
         if focal:
-            result["concepts"] = _concept_views(db, focal)
+            result["concepts"] = _concept_views(db, focal, with_entry_count=True)
         return result, True
 
     def get_current_pending_reviews_reminder(self) -> list[dict]:

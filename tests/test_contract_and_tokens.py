@@ -6,6 +6,7 @@ import tomllib
 
 from coglib import __version__
 from coglib import contract, errors, tokens
+from coglib.mcp_stdio import _Frontend
 from tests import CONTRACT, ENTRY, ROOT, IsolatedTestCase
 
 try:
@@ -14,11 +15,26 @@ except ImportError:
     Draft202012Validator = None
 
 
-TOOLS = {
-    "coglib_guide", "list_libraries", "bind_library", "view_index", "query_concept",
-    "query_entry", "search_entries", "write_entry", "manage_concept", "rename_library",
+SPLIT_REQUIRED = {
+    "create_entry": ["entry_ip", "belief", "confidence", "explanation", "evidence_chain"],
+    "update_entry": ["entry_ip"],
+    "delete_entry": ["entry_ip"],
+    "ack_review": ["entry_ip"],
+    "create_concept": ["concept_ip", "name", "understanding"],
+    "update_concept": ["concept_ip"],
+    "readdress_concept": ["concept_ip", "new_concept_ip"],
+    "delete_concept": ["concept_ip"],
+    "move_entry": ["entry_ip", "target_concept_ip"],
+    "differentiate_concept": ["concept_ip", "new_concept_ip", "name", "understanding", "entry_ips"],
+    "merge_concept": ["concept_ip", "target_concept_ip"],
 }
-READONLY = {"coglib_guide", "list_libraries", "view_index", "search_entries"}
+REQUIRED = {
+    "coglib_guide": [], "list_libraries": [], "bind_library": [], "rename_library": ["name"],
+    "view_index": [], "query_concept": ["concept_ip"], "query_entry": ["entry_ip"], "search_entries": ["query"],
+    "list_reviews": [],
+} | SPLIT_REQUIRED
+TOOLS = set(REQUIRED)
+READONLY = {"coglib_guide", "list_libraries", "view_index", "search_entries", "list_reviews"}
 CONTENT_READ = {"query_concept", "query_entry"}
 SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in CONTRACT["tools"]}
 
@@ -36,18 +52,21 @@ class ContractTests(IsolatedTestCase):
             self.assertTrue(details["reason"])
         self.assertEqual(arguments, before)
 
-    def test_contract_has_ten_tools_and_exact_classification_and_error_envelopes(self):
+    def test_contract_has_twenty_tools_and_exact_classification_and_error_envelopes(self):
         self.assertEqual(contract.SERVER_NAME, "coglib")
-        self.assertEqual(contract.SERVER_VERSION, "2.0.0")
-        self.assertEqual(len(CONTRACT["tools"]), 10)
+        self.assertEqual(contract.SERVER_VERSION, "2.1.0")
+        self.assertEqual(len(CONTRACT["tools"]), 20)
         self.assertEqual(set(SCHEMAS), TOOLS)
-        self.assertEqual(contract.TOOLS, CONTRACT["tools"])
+        self.assertEqual([tool["name"] for tool in contract.TOOLS], list(SCHEMAS))
         self.assertEqual(contract.STRICTLY_READONLY_TOOLS, READONLY)
         self.assertCountEqual(CONTRACT["strictly_readonly_tools"], READONLY)
         self.assertEqual(contract.CONTENT_READ_TOOLS, CONTENT_READ)
         self.assertCountEqual(CONTRACT["content_read_tools"], CONTENT_READ)
         self.assertEqual(contract.UNBOUND_TOOLS, {"coglib_guide", "list_libraries", "bind_library"})
         self.assertEqual(contract.BOUND_TOOLS, TOOLS - contract.UNBOUND_TOOLS)
+        self.assertEqual(CONTRACT["bound_tools"], [
+            "rename_library", "view_index", "query_concept", "query_entry", "search_entries", "list_reviews", *SPLIT_REQUIRED,
+        ])
         constants = {name: value for name, value in vars(errors).items() if name.isupper()}
         self.assertEqual(len(constants), 25)
         self.assertEqual(constants, {code: code for code in CONTRACT["error_contract"]["codes"]})
@@ -62,6 +81,34 @@ class ContractTests(IsolatedTestCase):
                          (ROOT / "docs" / "contract.json").read_bytes())
         self.assertEqual(__version__, contract.SERVER_VERSION)
         self.assertEqual(tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"], __version__)
+
+    def test_advertised_schemas_are_flat_and_keep_exact_required_lists(self):
+        frontend = _Frontend(self.workspace)
+        response = frontend.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        advertised = {tool["name"]: tool for tool in response["result"]["tools"]}
+        self.assertEqual(set(advertised), TOOLS)
+        for tool in contract.TOOLS:
+            name, schema = tool["name"], tool["inputSchema"]
+            with self.subTest(tool=name):
+                self.assertIs(contract.wire_input_schema(schema), schema)
+                self.assertEqual(advertised[name]["inputSchema"], schema)
+                self.assertFalse({"oneOf", "anyOf", "allOf"} & schema.keys())
+                self.assertEqual(schema.get("required", []), REQUIRED[name])
+                if name in SPLIT_REQUIRED:
+                    self.assertIs(schema["additionalProperties"], False)
+                    self.assertIn("request_id", schema["properties"])
+                    self.assertNotIn("action", schema["properties"])
+        self.assertIn("at most 10 live entries", advertised["create_entry"]["description"])
+
+    def test_removed_tools_are_unknown_in_validation_and_mcp(self):
+        frontend = _Frontend(self.workspace, result_channel="both")
+        for name in ("write_entry", "manage_concept"):
+            with self.subTest(tool=name):
+                details = {"field": "tool", "reason": "unknown tool"}
+                self.assertEqual(self.assert_error("INVALID_ARGUMENT", contract.validate_tool_args, name, {}), details)
+                response = frontend.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}})
+                self.assertTrue(response["result"]["isError"])
+                self.assertEqual(response["result"]["structuredContent"], contract.error("INVALID_ARGUMENT", **details).to_payload())
 
     def test_initialization_guide_and_brief_carry_the_v2_guidance(self):
         instructions = CONTRACT["initialize_instructions"]
@@ -82,7 +129,7 @@ class ContractTests(IsolatedTestCase):
         for guidance in ("present voice", "differentiate", "related concepts", "not by time, session or capacity"):
             self.assertIn(guidance, manual)
         self.assertEqual(contract.build_guide_payload(), {
-            "server_name": "coglib", "version": "2.0.0", "initialize_instructions": instructions,
+            "server_name": "coglib", "version": "2.1.0", "initialize_instructions": instructions,
             "guide_manual": manual, "epistemic_example": CONTRACT["epistemic_example"],
         })
         brief = contract.build_attention_brief("L-1", "知衡")
@@ -91,6 +138,25 @@ class ContractTests(IsolatedTestCase):
         self.assertNotIn("{library_", brief)
         self.assertLess(len(brief), 10000)
         self.assertTrue(contract.build_attention_brief("L-2", None).startswith("L-2 (L-2) is"))
+
+    def test_system_section_joins_brief_contract_card_and_renewal(self):
+        texts = CONTRACT["adapter_texts"]
+        section = contract.build_system_section("L-1", "知衡")
+        brief = contract.build_attention_brief("L-1", "知衡")
+        renew = texts["renew"].replace("{library_id}", "L-1")
+        self.assertEqual(section, f"# coglib: 知衡\n\n{brief}\n\n{texts['contract_card']}\n\n{renew}")
+        self.assertIn("call bind_library with library_id L-1", section)
+        self.assertNotIn("{", section)
+        # The plugins' delivery budget: Codex injects about 2,500 tokens per hook message by default.
+        self.assertLess(len(section), 4000)
+        for rule in ("uppercase letters A-Z only", "at most 10 live entries", "n/10", "belief 1000",
+                     "explanation 6000", "evidence_chain 4000", "understanding 500", "ack_review"):
+            self.assertIn(rule, texts["contract_card"])
+        # A library name is filled in last-mile and never expands into other template parts.
+        braced = contract.build_system_section("L-2", "x {renew} {contract_card}")
+        self.assertTrue(braced.startswith("# coglib: x {renew} {contract_card}\n\nx {renew} {contract_card} (L-2) is"))
+        self.assertEqual(braced.count("Contract card ("), 1)
+        self.assertTrue(contract.build_system_section("L-3", None).startswith("# coglib: L-3\n\nL-3 (L-3) is"))
 
     def test_product_text_is_english(self):
         cjk = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
@@ -116,38 +182,39 @@ class ContractTests(IsolatedTestCase):
             "query_concept": "as a <coglib:beliefs> view (with <coglib:review_alert> for pending reviews in it)",
             "query_entry": "as a <coglib:beliefs> view (with <coglib:review_alert> if the entry has pending reviews)",
             "search_entries": "Returns a <coglib:beliefs> view",
-            "write_entry": "The receipt shows the related concepts of the entry's concept, and <coglib:review_alert>",
-            "manage_concept": "Receipts show related concepts, and <coglib:review_alert> while reviews remain.",
+            "create_entry": "The receipt shows the concept's capacity and related concepts, and <coglib:review_alert>",
         }
         for tool, sentence in guidance.items():
             with self.subTest(tool=tool):
                 self.assertIn(sentence, descriptions[tool])
-        self.assertIn("not by time, session or capacity", descriptions["manage_concept"])
+        self.assertIn("not by time, session or capacity", descriptions["differentiate_concept"])
 
     def test_concept_texts_give_concrete_examples_and_a_grain_heuristic(self):
         descriptions = {tool["name"]: tool for tool in CONTRACT["tools"]}
-        manage = descriptions["manage_concept"]
+        create = descriptions["create_concept"]
         brief = contract.build_attention_brief("L-1", "知衡")
         grain = "If you cannot state its understanding without listing sub-topics, it is too broad"
-        for text in (manage["description"], CONTRACT["guide_manual"]):
+        for text in (create["description"], CONTRACT["guide_manual"]):
             with self.subTest(text=text[:40]):
                 self.assertIn("concrete or abstract", text)
                 self.assertIn("the user you work with, this codebase, a specific bug", text)
                 self.assertIn(grain, text)
-                self.assertIn("If it would only ever hold one belief, that belief probably belongs in a broader concept.",
-                              text)
+                self.assertRegex(text, r"[Ii]f it would only ever hold one belief, that belief (probably )?belongs in a broader concept")
         # Concrete examples come before abstract ones, so the word "concept" is not read as abstract-only.
-        description = manage["description"]
+        description = create["description"]
         self.assertLess(description.index("the user you work with"), description.index("a method"))
         self.assertIn("the user, this codebase, a bug, a method, a question", brief)
         self.assertIn("too broad", brief)
         self.assertIn("belongs in a broader concept", brief)
-        self.assertIn("as a whole, in a few sentences.", manage["inputSchema"]["properties"]["understanding"]["description"])
+        understanding = create["inputSchema"]["properties"]["understanding"]["description"]
+        self.assertIn("as a whole, in a few sentences", understanding)
+        self.assertTrue(understanding.endswith("Up to 500 characters."))
         self.assertLess(len(description), 4096)
 
     def test_all_eighteen_examples_pass_both_argument_validators(self):
         self.assertEqual(len(CONTRACT["example_tool_calls"]), 18)
-        self.assertEqual({example["name"] for example in CONTRACT["example_tool_calls"]}, TOOLS)
+        self.assertEqual({example["name"] for example in CONTRACT["example_tool_calls"]},
+                         TOOLS - {"delete_concept", "readdress_concept", "list_reviews"})
         if Draft202012Validator is not None:
             for schema in SCHEMAS.values():
                 Draft202012Validator.check_schema(schema)
@@ -156,9 +223,9 @@ class ContractTests(IsolatedTestCase):
                 self.assert_validation(example["name"], example["arguments"], True)
 
     def test_invalid_branches_types_and_strict_address_boundaries(self):
-        move = {"action": "move_entry", "entry_ip": "A-1", "target_concept_ip": "B"}
-        merge = {"action": "merge", "concept_ip": "A", "target_concept_ip": "B"}
-        update = {"action": "update", "entry_ip": "A-1"}
+        move = {"entry_ip": "A-1", "target_concept_ip": "B"}
+        merge = {"concept_ip": "A", "target_concept_ip": "B"}
+        update = {"entry_ip": "A-1"}
         cases = [
             ("query_concept", {"concept_ip": "A\n"}),
             ("query_entry", {"entry_ip": "A-1\n"}),
@@ -166,7 +233,7 @@ class ContractTests(IsolatedTestCase):
             ("query_entry", {"entry_ip": "A-01"}),
             ("query_entry", {"entry_ip": "A-1000000000"}),
             ("query_entry", {"entry_ip": "a-1"}),
-            ("manage_concept", merge | {"entry_number_map": {"A-1\n": 2}}),
+            ("merge_concept", merge | {"entry_number_map": {"A-1\n": 2}}),
             ("bind_library", {"library_id": ""}),
             ("bind_library", {"name": "new", "reason": "take over"}),
             ("bind_library", {"library_id": "L-1", "name": "new", "reason": "take over"}),
@@ -181,33 +248,30 @@ class ContractTests(IsolatedTestCase):
             ("view_index", {"expanded_concepts": list("ABCDEFGHIJKLMNOP")}),
             ("view_index", {"expanded_concepts": ["A", "A"]}),
             ("view_index", {"expanded_concepts": ["A\n"]}),
-            ("write_entry", update),
-            ("write_entry", update | {"request_id": "retry"}),
-            ("write_entry", update | {"confidence": "High"}),
-            ("write_entry", update | {"confidence": "高"}),
-            ("write_entry", {"action": "create", "entry_ip": "A-1", "belief": "incomplete"}),
-            ("write_entry", {"action": "delete", "entry_ip": "A-1", "belief": "stray"}),
+            ("update_entry", update | {"confidence": "High"}),
+            ("update_entry", update | {"confidence": "高"}),
+            ("create_entry", {"entry_ip": "A-1", "belief": "incomplete"}),
+            ("delete_entry", {"entry_ip": "A-1", "belief": "stray"}),
             ("coglib_guide", {"stray": 1}),
-            ("manage_concept", {"action": "delete", "concept_ip": "A", "cascade": 1}),
-            ("manage_concept", {"action": "create", "concept_ip": "A", "name": "A", "understanding": "\n "}),
-            ("manage_concept", {"action": "differentiate", "concept_ip": "A", "new_concept_ip": "B",
+            ("delete_concept", {"concept_ip": "A", "cascade": 1}),
+            ("create_concept", {"concept_ip": "A", "name": "A", "understanding": "\n "}),
+            ("differentiate_concept", {"concept_ip": "A", "new_concept_ip": "B",
                                "name": "B", "understanding": "topic", "entry_ips": ["A-1", "A-1"]}),
-            ("manage_concept", {"action": "differentiate", "concept_ip": "A", "new_concept_ip": "B",
+            ("differentiate_concept", {"concept_ip": "A", "new_concept_ip": "B",
                                "understanding": "topic", "entry_ips": ["A-1"]}),
-            ("manage_concept", {"action": "create", "concept_ip": "A", "understanding": "no name"}),
-            ("manage_concept", {"action": "create", "concept_ip": "A", "name": "n" * 121, "understanding": "u"}),
-            ("manage_concept", {"action": "create", "concept_ip": "A", "name": "n", "understanding": "u" * 501}),
-            ("manage_concept", {"action": "update", "concept_ip": "A"}),
-            ("manage_concept", {"action": "update", "concept_ip": "A", "topic_description": "v1"}),
-            ("manage_concept", {"action": "readdress", "concept_ip": "A", "new_concept_ip": "B", "name": "B"}),
-            ("manage_concept", {"action": "merge", "concept_ip": "A", "target_concept_ip": "B", "name": "B"}),
-            ("manage_concept", {"action": "split", "concept_ip": "A", "new_concept_ip": "B",
+            ("create_concept", {"concept_ip": "A", "understanding": "no name"}),
+            ("create_concept", {"concept_ip": "A", "name": "n" * 121, "understanding": "u"}),
+            ("create_concept", {"concept_ip": "A", "name": "n", "understanding": "u" * 501}),
+            ("update_concept", {"concept_ip": "A", "topic_description": "v1"}),
+            ("readdress_concept", {"concept_ip": "A", "new_concept_ip": "B", "name": "B"}),
+            ("merge_concept", {"concept_ip": "A", "target_concept_ip": "B", "name": "B"}),
+            ("differentiate_concept", {"action": "split", "concept_ip": "A", "new_concept_ip": "B",
                                "name": "B", "understanding": "u", "entry_ips": ["A-1"]}),
         ]
         for invalid in (True, 0, 1000000000):
             cases.extend([
-                ("manage_concept", move | {"target_entry_number": invalid}),
-                ("manage_concept", merge | {"entry_number_map": {"A-1": invalid}}),
+                ("move_entry", move | {"target_entry_number": invalid}),
+                ("merge_concept", merge | {"entry_number_map": {"A-1": invalid}}),
             ])
         cases.extend(("search_entries", {"query": "x", "limit": limit}) for limit in (False, 0, 51))
         for tool, arguments in cases:
@@ -216,14 +280,14 @@ class ContractTests(IsolatedTestCase):
 
         for number in (1, 999999999):
             with self.subTest(number=number):
-                self.assert_validation("manage_concept", move | {"target_entry_number": number}, True)
-                self.assert_validation("manage_concept", merge | {"entry_number_map": {"A-1": number}}, True)
+                self.assert_validation("move_entry", move | {"target_entry_number": number}, True)
+                self.assert_validation("merge_concept", merge | {"entry_number_map": {"A-1": number}}, True)
                 self.assert_validation("query_entry", {"entry_ip": f"A-{number}"}, True)
         self.assert_validation("view_index", {"expanded_concepts": []}, True)
-        self.assert_validation("manage_concept", {"action": "create", "concept_ip": "A", "name": "名" * 120,
+        self.assert_validation("create_concept", {"concept_ip": "A", "name": "名" * 120,
                                                   "understanding": "理" * 500}, True)
-        self.assert_validation("manage_concept", {"action": "update", "concept_ip": "A", "name": "renamed"}, True)
-        self.assert_validation("manage_concept", {"action": "update", "concept_ip": "A", "understanding": "u"}, True)
+        self.assert_validation("update_concept", {"concept_ip": "A", "name": "renamed"}, True)
+        self.assert_validation("update_concept", {"concept_ip": "A", "understanding": "u"}, True)
         self.assert_validation("view_index", {"expanded_concepts": list("ABCDEFGHIJKLMNO")}, True)
         self.assert_validation("search_entries", {"query": "x", "limit": 50}, True)
         self.assert_validation("rename_library", {"name": " 主体 🙂 "}, True)
@@ -235,16 +299,49 @@ class ContractTests(IsolatedTestCase):
         )
 
     def test_text_limits_are_unicode_code_points_not_bytes(self):
-        create = {"action": "create", "entry_ip": "A-1", **ENTRY}
-        update = {"action": "update", "entry_ip": "A-1"}
+        create = {"entry_ip": "A-1", **ENTRY}
+        update = {"entry_ip": "A-1"}
         for field, limit in (("belief", 1000), ("explanation", 6000), ("evidence_chain", 4000)):
             exact = "汉🙂" * (limit // 2)
-            for base in (create, update):
-                with self.subTest(field=field, action=base["action"]):
-                    self.assert_validation("write_entry", base | {field: exact}, True)
-                    self.assert_validation("write_entry", base | {field: exact + "界"}, False)
-                    self.assert_validation("write_entry", base | {field: ""}, False)
-                    self.assert_validation("write_entry", base | {field: " \t\n　"}, False)
+            for tool, base in (("create_entry", create), ("update_entry", update)):
+                with self.subTest(field=field, tool=tool):
+                    self.assert_validation(tool, base | {field: exact}, True)
+                    self.assert_validation(tool, base | {field: exact + "界"}, False)
+                    self.assert_validation(tool, base | {field: ""}, False)
+                    self.assert_validation(tool, base | {field: " \t\n　"}, False)
+
+    def test_invalid_arguments_tell_the_caller_what_to_change(self):
+        concept_ip = "must be uppercase letters A-Z only (no digits, underscores or hyphens), e.g. METHOD"
+        entry_ip = ("must be a concept IP, a hyphen and a number from 1, e.g. METHOD-3 "
+                    "(concept IP in uppercase letters A-Z only)")
+        cases = [
+            ("create_entry", {"entry_ip": "A-1", "belief": "b", "confidence": "low"}, "arguments",
+             "missing required field(s): explanation, evidence_chain"),
+            ("delete_entry", {"entry_ip": "A-1", "action": "delete"}, "arguments.action",
+             "unexpected field action; this tool accepts: entry_ip, request_id"),
+            ("update_entry", {"entry_ip": "A-1", "belief": "🙂" * 1001}, "arguments.belief",
+             "1001 characters; the limit is 1000"),
+            ("update_concept", {"concept_ip": "A", "understanding": " \t　"}, "arguments.understanding",
+             "must contain non-whitespace text"),
+            ("update_entry", {"entry_ip": "A-1", "belief": ""}, "arguments.belief",
+             "must contain non-whitespace text"),
+            ("query_concept", {"concept_ip": "AA_1"}, "arguments.concept_ip", concept_ip),
+            ("query_concept", {"concept_ip": "AA\n"}, "arguments.concept_ip", concept_ip),
+            ("query_entry", {"entry_ip": "AA-0"}, "arguments.entry_ip", entry_ip),
+            ("query_entry", {"entry_ip": "AA-1\n"}, "arguments.entry_ip", entry_ip),
+            ("merge_concept", {"concept_ip": "A", "target_concept_ip": "B", "entry_number_map": {"A-0": 2}},
+             "arguments.entry_number_map.A-0", entry_ip),
+            ("update_entry", {"entry_ip": "A-1", "confidence": "High"}, "arguments.confidence",
+             "must be one of: high, medium, low"),
+            ("update_entry", {"entry_ip": "A-1", "request_id": "retry"}, "arguments",
+             "give at least one of: belief, confidence, explanation, evidence_chain"),
+            ("update_concept", {"concept_ip": "A", "request_id": "retry"}, "arguments",
+             "give at least one of: name, understanding"),
+        ]
+        for tool, args, field, reason in cases:
+            with self.subTest(tool=tool, field=field, reason=reason):
+                self.assertEqual(self.assert_error("INVALID_ARGUMENT", contract.validate_tool_args, tool, args),
+                                 {"field": field, "reason": reason})
 
 
 class TokenizerTests(IsolatedTestCase):

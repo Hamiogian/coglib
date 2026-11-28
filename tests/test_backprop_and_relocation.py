@@ -15,6 +15,35 @@ def review(entry_ip, target_ip, fields, level="grey"):
 
 
 class BackpropagationTests(EngineTestCase):
+    def test_only_belief_or_confidence_updates_notify_downstream_and_content_changes_clear_own_grey(self):
+        for ip in ("UP", "SRC", "DOWN"):
+            self.concept(ip)
+        self.create("UP-1")
+        self.create("SRC-1", explanation="@UP-1")
+        self.create("DOWN-1", evidence_chain="@SRC-1")
+
+        self.engine.write_entry("update", "UP-1", confidence="low")
+        explanation = self.engine.write_entry("update", "SRC-1", explanation="changed explanation")
+        self.assertEqual(explanation["affected_references"], [])
+        self.assertEqual(self.engine.query_entry("SRC-1")["pending_reviews"], [])
+        self.assertEqual(self.engine.query_entry("DOWN-1")["pending_reviews"], [])
+
+        self.engine.write_entry("update", "UP-1", confidence="medium")
+        evidence = self.engine.write_entry("update", "SRC-1", evidence_chain="changed evidence")
+        self.assertEqual(evidence["affected_references"], [])
+        self.assertEqual(self.engine.query_entry("SRC-1")["pending_reviews"], [])
+        self.assertEqual(self.engine.query_entry("DOWN-1")["pending_reviews"], [])
+
+        belief = self.engine.write_entry("update", "SRC-1", belief="changed belief")
+        self.assertEqual(belief["affected_references"], [
+            affected("DOWN-1", "SRC-1", "evidence_chain", 1, "grey_updated")
+        ])
+        self.engine.write_entry("ack_review", "DOWN-1")
+        confidence = self.engine.write_entry("update", "SRC-1", confidence="high")
+        self.assertEqual(confidence["affected_references"], [
+            affected("DOWN-1", "SRC-1", "evidence_chain", 1, "grey_updated")
+        ])
+
     def test_only_submitted_prose_is_validated_in_create_and_update(self):
         self.concept("A", "literal @MISSING-5 and @A-1")
         self.create("A-1")
@@ -59,7 +88,8 @@ class BackpropagationTests(EngineTestCase):
         first = self.engine.write_entry("update", "METHOD-1", belief="first revision")
         self.assertEqual(first, example | {"revision": first["revision"], "field_lengths": first["field_lengths"],
                                           "references": [], "concepts": [
-                                              {"concept_ip": "METHOD", "name": "METHOD", "related_concepts": []}]})
+                                              {"concept_ip": "METHOD", "name": "METHOD", "entry_count": 1,
+                                               "related_concepts": []}]})
         self.assertEqual(self.engine.query_entry("LATER-1")["pending_reviews"], [])
         repeated = self.engine.write_entry("update", "METHOD-1", belief="second revision")
         self.assertEqual(repeated["affected_references"], example["affected_references"])
@@ -277,9 +307,18 @@ class RelocationTests(EngineTestCase):
         for n in range(1, 11):
             self.create(f"B-{n}")
         before = self.persisted_state()
-        self.assert_error("CONCEPT_FULL", self.engine.manage_concept, "move_entry",
-                          entry_ip="A-11", target_concept_ip="B")
-        self.assert_error("CONCEPT_FULL", self.engine.manage_concept, "merge", concept_ip="A", target_concept_ip="B")
+        details = {"concept_ip": "B", "entry_count": 10}
+        self.assertEqual(self.assert_error("CONCEPT_FULL", self.engine.manage_concept, "move_entry",
+                                           entry_ip="A-11", target_concept_ip="B"), details)
+        self.assertEqual(self.assert_error("CONCEPT_FULL", self.engine.manage_concept, "merge",
+                                           concept_ip="A", target_concept_ip="B"), details)
+        self.assertEqual(self.persisted_state(), before)
+
+        self.engine.write_entry("delete", "B-10")
+        self.create("A-12")
+        before = self.persisted_state()
+        self.assertEqual(self.assert_error("CONCEPT_FULL", self.engine.manage_concept, "merge",
+                                           concept_ip="A", target_concept_ip="B"), {"concept_ip": "B", "entry_count": 9})
         self.assertEqual(self.persisted_state(), before)
 
     def test_rewrites_original_spans_keep_dead_links_and_are_silent_for_other_entries(self):
@@ -299,8 +338,10 @@ class RelocationTests(EngineTestCase):
         result = self.engine.manage_concept("move_entry", entry_ip="FRUIT-1", target_concept_ip="VALIDATION",
                                            target_entry_number=3)
         expected = CONTRACT["auto_rewrite_notice_example"] | {
+            "entry_ip": "FRUIT-1",
             "revision": before["revision"] + 1, "pending_reviews_reminder": pending,
-            "concepts": [{"concept_ip": "VALIDATION", "name": "VALIDATION", "related_concepts": []}],
+            "concepts": [{"concept_ip": "VALIDATION", "name": "VALIDATION", "entry_count": 1,
+                          "related_concepts": []}],
         }
         self.assertEqual(result, expected)
         new_state, new_mru = self.state()

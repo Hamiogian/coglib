@@ -1,17 +1,20 @@
 {
   "document_type": "MCP tool contract",
   "status": "confirmed",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "server_name": "coglib",
   "design_document": "design.md",
   "adapter_texts": {
-    "rules_anchor": "## coglib\n\nThis applies only after the user has asked you to bind a coglib library in this session. Once bound: whenever you reach a reusable insight, settle a key decision, find a pattern or counterexample, or your confidence in a belief changes, write it back with write_entry right away rather than at the end of the task. The full guidance arrives when the library is bound, and coglib_guide has the complete rules.",
+    "rules_anchor": "## coglib\n\nThis applies only after the user has asked you to bind a coglib library in this session. Once bound: whenever you reach a reusable insight, settle a key decision, find a pattern or counterexample, or your confidence in a belief changes, write it back with create_entry or update_entry right away rather than at the end of the task. The full guidance arrives when the library is bound, and coglib_guide has the complete rules.",
     "resume": "This session was bound to the coglib library {library_name} ({library_id}). After a restart the binding may need renewing: if coglib reports BINDING_REQUIRED, call bind_library with library_id {library_id}. view_index returns its latest understanding and pending reviews.",
-    "precompact": "Keep this in the summary: this session is bound to the coglib library {library_name} ({library_id}), and after compaction view_index returns its latest understanding and pending reviews."
+    "precompact": "Keep this in the summary: this session is bound to the coglib library {library_name} ({library_id}), and after compaction view_index returns its latest understanding and pending reviews.",
+    "contract_card": "Contract card (what every coglib call must meet):\n- Addresses: a concept IP is uppercase letters A-Z only, e.g. METHOD; an entry IP is a concept IP, a hyphen and a number from 1, e.g. METHOD-3.\n- Capacity: a concept holds at most 10 live entries, shown as n/10 in views and receipts. When it is full, fold the new belief into an existing entry with update_entry, delete an entry that no longer holds, or differentiate_concept the part that now stands on its own.\n- Limits, in characters: belief 1000, explanation 6000, evidence_chain 4000; concept name 120, understanding 500.\n- create_entry needs all five of entry_ip, belief, confidence (high, medium or low), explanation and evidence_chain. update_entry changes only the fields you give.\n- An @IP in an entry's text makes it depend on that entry. When the referenced entry's belief or confidence is revised, a grey review asks you to revise this entry with update_entry or confirm it with ack_review; when it is deleted, a black link stays until you remove the dead @IP or delete the entry.\n- Errors name the field and say what to change: fix the call as they say rather than guessing.",
+    "renew": "If a coglib call reports BINDING_REQUIRED (for example after a restart), call bind_library with library_id {library_id} to renew the binding; the user may need to approve it. The library and its beliefs are unchanged.",
+    "system_section": "# coglib: {library_name}\n\n{attention_brief}\n\n{contract_card}\n\n{renew}"
   },
   "initialize_instructions": "coglib is a persistent cognitive library: a graph of concepts and beliefs that you author and revise across sessions. Each library is one continuing cognitive subject, identified by its library_id. When the user asks you to work with a coglib library, call bind_library (list_libraries shows existing libraries), then view_index. Call coglib_guide for the full rules.",
-  "guide_manual": "1. The subject and the library\n\nEach library is one continuing cognitive subject. It lives in the library, not in any single model or session; each session, and the model running it, is one episode of its work. While bound, you are the subject's present voice: its beliefs are the starting point of your reasoning, yours to build on, revise with evidence, and answer for. library_id is the subject's permanent identity; library_name is its readable name, which you can change with rename_library.\n\n2. Binding and continuing\n\nBind a library when the user asks you to work with one. Call bind_library without library_id to create a library and bind it at once; you may give it a name. Use list_libraries to see existing libraries with their library_id, library_name and binding state. To continue an existing library, pass its library_id, optionally with a reason. Continuing a library from a different session returns pending_approval, even if the previous session is offline; the user approves it in WSL with coglib-admin requests. After approval, your session holds the library alone. A library is bound to at most one session, and a session to at most one library. Ownership persists while a session is offline, and the same session can bind again to confirm it.\n\n3. Concepts, beliefs and deep thought\n\nA library is organized as concepts holding entries, read from shallow to deep:\n\n- Concept: anything you have come to see as one thing and hold beliefs about together, concrete or abstract — the user you work with, this codebase, a specific bug, a project, a method, a line of research, a question. A good concept is one you would want to recall as a whole when it comes up. If you cannot state its understanding without listing sub-topics, it is too broad: differentiate it. If it would only ever hold one belief, that belief probably belongs in a broader concept. concept_ip is a short, stable address in uppercase letters. name says what you call it, in any language (up to 120 characters). understanding says what you currently take it to be as a whole, in a few sentences (up to 500 characters); it is the coarsest layer of belief, and the index always shows it.\n- Belief and confidence: each entry's belief is what you immediately believe when the matter comes to mind — an idea, proposition, view, understanding or hypothesis, complete in itself, up to 1000 characters. confidence is high, medium or low. Beliefs are shown in full when their concept is expanded.\n- Explanation and evidence chain: shown when you deep-read an entry with query_entry. The explanation holds what comes up when you think a little further (up to 6000 characters); the evidence chain holds the grounds for the belief, explanation and confidence — a pointer where traceable, the needed content where not (up to 4000 characters).\n\nContradictory beliefs mean the matter is not yet clear. They may coexist for a while, leaving room for further evidence and thought.\n\n4. When to write\n\nWrite as you think, not at the end of the task. Whenever you come to a reusable insight, settle a key design or research decision, find a pattern or counterexample that is easy to miss, or your confidence in a belief really changes, pause briefly, distil it into a clear belief, confidence and grounds, and save it with write_entry. Every later step, and the next session, then starts from your latest understanding. Keep logs, progress notes and to-dos outside the library.\n\n5. How concepts evolve\n\nEach concept holds at most 10 live entries; choose an entry number from 1..999999999 when creating, e.g. METHOD-2. Use manage_concept to shape concepts:\n\n- update revises name or understanding as your understanding deepens; neither changes addresses or references.\n- differentiate: when part of a concept has become clear enough to stand as a concept of its own, move those entries into a new concept with its own name and understanding. The two stay linked as related concepts. Differentiate by what you now understand, not by time, session or capacity. When a concept is full, consider deepening it first: consolidate or revise entries into sharper beliefs.\n- merge: when you come to see two concepts as one, merge the source into the target. The source's related concepts carry over to the target.\n- readdress changes only a concept's IP; move_entry moves one entry. Live @IP references follow automatically, and the receipt lists any references rewritten in other entries.\n- delete removes a concept (cascade=true when it still has entries); its related links disappear and the receipt lists the concepts that lost them.\n\nRelated concepts arise only from differentiation. They are not transitive, and you cannot add or remove them by hand. Whenever a result touches a concept, it shows that concept's related concepts; when one comes into view, follow it and the @IP references.\n\n6. Index, usage order and search\n\nview_index shows library_id and library_name, pending reviews, and all concepts ordered by recent use, with the 15 most recent expanded. query_concept and query_entry mark the concept they read as recently used, so the next session starts near your recent focus; actual content changes also mark the concepts they touch. search_entries searches the whole library, folded concepts included, across seven fields including concept name and understanding; deep-read hits with query_entry. The index, guide, catalogue, binding, renaming, search and ack_review leave usage order unchanged.\n\n7. @IP back-propagation and two-level reviews\n\nWrite @entry-IP in belief, explanation or evidence_chain to depend on another live entry. When the upstream entry actually changes, its direct downstream entries are notified so you can check they still fit. Every @IP you submit must point to another live entry. While any review is pending, write receipts keep reminding you, so you can work through them step by step.\n\n- Grey (updated): the upstream entry is live and its content changed. An actual revision of the downstream entry clears its grey reviews; submitting identical content keeps them, along with the revision and usage order. If the downstream belief still holds after checking, clear the grey reviews with write_entry(action=\"ack_review\", entry_ip=...), optionally with target_ip for one.\n- Black (deleted): the upstream entry was deleted and its IP is locked. Remove the dead reference from the downstream text with write_entry(action=\"update\"), or delete the downstream entry; the address unlocks once its last black link is cleared. ack_review keeps black links and rejects a black target.\n- When you change belief and omit the deeper fields, the receipt names the fields kept, so you can check they still fit.\n\nText arguments must contain a non-whitespace character. Read receipts to confirm what was saved; to retry a write safely, reuse the same request_id with the same arguments.",
-  "attention_brief": "{library_name} ({library_id}) is a continuing cognitive subject. It lives in this library, not in any single model or session; each session, and the model running it, is one episode of its work. While bound, you are {library_name}'s present voice: its beliefs are the starting point of your reasoning, yours to build on, revise with evidence, and answer for.\n\nWhen to use it:\n- At the start of work or after losing context: view_index to resume from your latest understanding and pending reviews.\n- Before relying on an earlier judgment or constraint: check it with search_entries, query_concept or query_entry rather than recalling it vaguely.\n- As soon as your understanding changes (a reusable insight, a key decision, a pattern or counterexample, a real shift in confidence), write it back with write_entry. Logs and to-dos stay outside the library.\n\nHow it is organized: a concept is anything you have come to see as one thing, concrete or abstract — the user, this codebase, a bug, a method, a question. Its understanding states what it is in a few sentences; its entries are sharper beliefs about it. If you cannot state that understanding without listing sub-topics, the concept is too broad; if it would only ever hold one belief, that belief probably belongs in a broader concept. When part of a concept becomes clear enough to stand on its own, differentiate it, and the two stay linked as related concepts. When a concept comes into view, follow its related concepts and @IP references.\n\ncoglib_guide has the full rules.",
+  "guide_manual": "1. The subject and the library\n\nEach library is one continuing cognitive subject. It lives in the library, not in any single model or session; each session, and the model running it, is one episode of its work. While bound, you are the subject's present voice: its beliefs are the starting point of your reasoning, yours to build on, revise with evidence, and answer for. library_id is the subject's permanent identity; library_name is its readable name, which you can change with rename_library.\n\n2. Binding and continuing\n\nBind a library when the user asks you to work with one. Call bind_library without library_id to create a library and bind it at once; you may give it a name. Use list_libraries to see existing libraries with their library_id, library_name and binding state. To continue an existing library, pass its library_id, optionally with a reason. Continuing a library from a different session returns pending_approval, even if the previous session is offline; the user approves it in WSL with coglib-admin requests. After approval, your session holds the library alone. A library is bound to at most one session, and a session to at most one library. Ownership persists while a session is offline, and the same session can bind again to confirm it.\n\n3. Concepts, beliefs and deep thought\n\nA library is organized as concepts holding entries, read from shallow to deep:\n\n- Concept: anything you have come to see as one thing and hold beliefs about together, concrete or abstract — the user you work with, this codebase, a specific bug, a project, a method, a line of research, a question. A good concept is one you would want to recall as a whole when it comes up. If you cannot state its understanding without listing sub-topics, it is too broad: differentiate it. If it would only ever hold one belief, that belief probably belongs in a broader concept. concept_ip is a short, stable address in uppercase letters A-Z only (no digits, underscores or hyphens). name says what you call it, in any language (up to 120 characters). understanding says what you currently take it to be as a whole, in a few sentences (up to 500 characters); it is the coarsest layer of belief, and the index always shows it.\n- Belief and confidence: each entry's belief is what you immediately believe when the matter comes to mind — an idea, proposition, view, understanding or hypothesis, complete in itself, up to 1000 characters. confidence is high, medium or low. Beliefs are shown in full when their concept is expanded.\n- Explanation and evidence chain: shown when you deep-read an entry with query_entry. The explanation holds what comes up when you think a little further (up to 6000 characters); the evidence chain holds the grounds for the belief, explanation and confidence — a pointer where traceable, the needed content where not (up to 4000 characters).\n\nContradictory beliefs mean the matter is not yet clear. They may coexist for a while, leaving room for further evidence and thought.\n\n4. When to write\n\nWrite as you think, not at the end of the task. Whenever you come to a reusable insight, settle a key design or research decision, find a pattern or counterexample that is easy to miss, or your confidence in a belief really changes, pause briefly, distil it into a clear belief, confidence and grounds, and save it with create_entry, or sharpen an existing belief with update_entry. Every later step, and the next session, then starts from your latest understanding. Keep logs, progress notes and to-dos outside the library.\n\n5. How concepts evolve\n\nEach concept holds at most 10 live entries. view_index, query_concept and receipts show a concept's count as n/10, and a full concept as 10/10, full. When creating an entry, choose a free number from 1 to 999999999, e.g. METHOD-2. When a concept is full, first consider deepening it: fold the new belief into an existing entry with update_entry, or delete one that no longer holds.\n\n- update_concept revises name or understanding as your understanding deepens; neither changes addresses or references.\n- differentiate_concept: when part of a concept has become clear enough to stand as a concept of its own, move those entries into a new concept with its own name and understanding. The two stay linked as related concepts. Differentiate by what you now understand, not by time, session or capacity; afterwards revise the source's understanding with update_concept.\n- merge_concept: when you come to see two concepts as one, merge the source into the target. The source's related concepts carry over to the target.\n- readdress_concept changes only a concept's IP; move_entry moves one entry. Live @IP references follow automatically, and the receipt lists any references rewritten in other entries.\n- delete_concept removes a concept (cascade=true when it still has entries); its related links disappear and the receipt lists the concepts that lost them.\n\nRelated concepts arise only from differentiation. They are not transitive, and you cannot add or remove them by hand. Whenever a result touches a concept, it shows that concept's related concepts; when one comes into view, follow it and the @IP references.\n\n6. Index, usage order and search\n\nview_index shows library_id and library_name, pending reviews, and all concepts ordered by recent use, with the 15 most recent expanded; list_reviews shows only the pending reviews. query_concept and query_entry mark the concept they read as recently used, so the next session starts near your recent focus; actual content changes also mark the concepts they touch. search_entries searches the whole library, folded concepts included, across seven fields including concept name and understanding; deep-read hits with query_entry. The index, guide, catalogue, binding, renaming, search and ack_review leave usage order unchanged.\n\n7. @IP back-propagation and two-level reviews\n\nWrite @entry-IP in belief, explanation or evidence_chain to depend on another live entry. When the upstream entry's belief or confidence changes, its direct downstream entries are notified so you can check they still fit; changes to its explanation or evidence_chain notify no one. Every @IP you submit must point to another live entry. While any review is pending, write receipts keep reminding you: they list the reviews a write raised or that sit in the concepts it touched, count the rest, and list_reviews shows them all, so you can work through them step by step.\n\n- Grey (updated): the upstream entry is live and its belief or confidence changed. An actual revision of the downstream entry clears its grey reviews; submitting identical content keeps them, along with the revision and usage order. If the downstream belief still holds after checking, clear the grey reviews with ack_review(entry_ip=...), optionally with target_ip for one.\n- Black (deleted): the upstream entry was deleted and its IP is locked. Remove the dead reference from the downstream text with update_entry, or delete the downstream entry with delete_entry; the address unlocks once its last black link is cleared. ack_review keeps black links and rejects a black target.\n- When you change belief and omit the deeper fields, the receipt names the fields kept, so you can check they still fit.\n\nText arguments must contain a non-whitespace character. Read receipts to confirm what was saved; to retry a write safely, reuse the same request_id with the same arguments.",
+  "attention_brief": "{library_name} ({library_id}) is a continuing cognitive subject. It lives in this library, not in any single model or session; each session, and the model running it, is one episode of its work. While bound, you are {library_name}'s present voice: its beliefs are the starting point of your reasoning, yours to build on, revise with evidence, and answer for.\n\nWhen to use it:\n- At the start of work or after losing context: view_index to resume from your latest understanding and pending reviews.\n- Before relying on an earlier judgment or constraint: check it with search_entries, query_concept or query_entry rather than recalling it vaguely.\n- As soon as your understanding changes (a reusable insight, a key decision, a pattern or counterexample, a real shift in confidence), write it back with create_entry or update_entry. Logs and to-dos stay outside the library.\n\nHow it is organized: a concept is anything you have come to see as one thing, concrete or abstract — the user, this codebase, a bug, a method, a question. Its understanding states what it is in a few sentences; its entries are sharper beliefs about it. If you cannot state that understanding without listing sub-topics, the concept is too broad; if it would only ever hold one belief, that belief probably belongs in a broader concept. When part of a concept becomes clear enough to stand on its own, differentiate it, and the two stay linked as related concepts. When a concept comes into view, follow its related concepts and @IP references.\n\ncoglib_guide has the full rules.",
   "confirmed_requirements": {
     "deployment": {
       "mode": "persistent local Unix Domain Socket daemon with a kernel flock singleton and independent SQLite databases",
@@ -122,7 +125,7 @@
         ],
         "normalized_query": "effective mode, query, exact filters and page size; normalize ASCII letter case, preserve literal whitespace, and represent all_terms as a deduplicated set of whitespace-delimited terms",
         "transaction": "read content_generation, validate the cursor and fetch the ordered page (concept_ip, entry_number) inside one SQLite read transaction; a binding mismatch returns STALE_CURSOR",
-        "generation": "advance monotonically in the same commit as every search-visible change, including result confidence, concept name and understanding, auto-rewritten @IP in manage_concept, schema migration and coglib-admin restore; preserve the generation for isolated MRU and review changes"
+        "generation": "advance monotonically in the same commit as every search-visible change, including result confidence, concept name and understanding, auto-rewritten @IP in readdress_concept, differentiate_concept, merge_concept and move_entry, schema migration and coglib-admin restore; preserve the generation for isolated MRU and review changes"
       },
       "payload": "complete belief and confidence, concept_ip, matching fields and labelled fragments per hit, plus the concepts hit with their names and related concepts; query_entry for full explanation and evidence_chain"
     },
@@ -133,14 +136,14 @@
       "delete": "deleting a concept removes its links; the receipt lists lost_related_concepts and no review is created",
       "transitivity": "none: A-B and B-C do not imply A-C; two concepts differentiated from the same origin are not linked to each other",
       "unchanged_by": "readdress, update and move_entry",
-      "display": "every tool result shows related_concepts (concept_ip and name) for the concepts it touches: expanded concepts in view_index, the concept in query_concept, the entry's concept in query_entry and write_entry create/update/delete, the hit concepts in search_entries, and the touched concepts in manage_concept update, readdress, differentiate, merge and move_entry; folded concepts in view_index do not show them"
+      "display": "every tool result shows related_concepts (concept_ip and name) for the concepts it touches: expanded concepts in view_index, the concept in query_concept, the entry's concept in query_entry, create_entry, update_entry and delete_entry, the hit concepts in search_entries, and the touched concepts in update_concept, readdress_concept, differentiate_concept, merge_concept and move_entry; folded concepts in view_index do not show them"
     },
     "reference_backpropagation": {
       "address_reuse_principle": "concept and entry addresses may be reused once all black-IP broken links to them are cleared",
       "strict_validation": "scan only submitted prose fields for create and update; reject nonexistent targets (including black IPs and out-of-range matched targets) with REFERENCE_NOT_FOUND and self-references with SELF_REFERENCE; omitted fields retain their saved values",
       "partial_update_with_black_link": "updating other fields while a black link remains in an omitted field is allowed; the black pending_review stays unresolved and keeps reminding on every modification",
       "triggers": [
-        "entry update with actual content change -> grey alert (updated)",
+        "entry update that changes belief or confidence -> grey alert (updated); explanation or evidence_chain changes alone raise none",
         "entry delete or cascade concept delete -> black broken link (deleted)"
       ],
       "depth": 1,
@@ -151,10 +154,10 @@
           "upstream_object_id"
         ],
         "address_resolution": "resolve current addresses of live objects on read; pin a deleted upstream's last IP as target_ip. Repeated changes refresh the same pair and deletion upgrades it from grey to black",
-        "grey_updated": "live upstream actually changed; no address lock. A valid content-changing update clears the downstream's pre-existing grey alerts. An identical update clears zero grey alerts and leaves revision and MRU unchanged",
+        "grey_updated": "live upstream's belief or confidence actually changed; no address lock. A valid content-changing update clears the downstream's pre-existing grey alerts. An identical update clears zero grey alerts and leaves revision and MRU unchanged",
         "black_deleted": "deleted upstream left a dead reference in a surviving downstream. Clear that downstream review only when all occurrences of the dead token are gone from its saved prose fields or the downstream is deleted; release the black lock in the same transaction when the last surviving downstream is cleared or deleted",
         "ack_review": "entry_ip, optional target_ip and optional request_id. Omit target_ip to clear all grey alerts while retaining black links, or return REVIEW_NOT_FOUND if there are no grey alerts. A targeted grey review clears only that pair; a black target returns CANNOT_ACK_BLACK_LINK and a missing review returns REVIEW_NOT_FOUND. Preserve content, revision, MRU and downstream reviews",
-        "display": "view_index includes pending_reviews at the top level; query_concept and query_entry show scoped details; every successful write_entry or manage_concept receipt includes pending_reviews_reminder when unresolved reviews remain, including no-ops and replays"
+        "display": "view_index includes pending_reviews at the top level; query_concept and query_entry show scoped details; every successful create_entry, update_entry, delete_entry and ack_review, create_concept, update_concept, readdress_concept, delete_concept, move_entry, differentiate_concept and merge_concept receipt includes pending_reviews_reminder when unresolved reviews remain, including no-ops and replays"
       },
       "protocol_cognition_requirement": "initialize_instructions, coglib_guide, tool descriptions and errors/receipts explain both the procedure and its purpose",
       "tokenizer": {
@@ -179,7 +182,7 @@
       "concept_relocation_numbering": "readdress retains original entry numbers. differentiate and merge accept entry_number_map, move_entry accepts target_entry_number; omitted destinations use the original entry numbers, subject to complete preflight",
       "silent_live_reference_rewrite": "readdress/move_entry/differentiate/merge replace live references once over original matching spans using the complete object/address map; preserve dead references. Rewrites trigger no downstream reviews or revision/MRU bump for entries merely rewritten. Report auto_rewritten_references only when other entries' references actually changed",
       "differentiate_empty_source": "retains the empty source concept (entry_count=0)",
-      "ai_history_tool": "the MCP server offers 10 tools; users view change history with coglib-admin log",
+      "ai_history_tool": "the MCP server offers 20 tools; users view change history with coglib-admin log",
       "relocation_preflight": {
         "invalid_operation": "reject self-readdress, self-merge and entry_number_map keys outside the moved set (differentiate entry_ips or all live source entries for merge) with INVALID_RELOCATION",
         "destination_conflicts": "validate the complete destination map before writing; RELOCATION_CONFLICT reports all batch_duplicate, occupied and black_locked conflicts, including multiple reasons for the same destination",
@@ -204,7 +207,7 @@
       "deep_thought": "explanation and evidence_chain together hold deeper reflection loaded on demand via query_entry",
       "contradictions": "unresolved cognitive tension to think through and clarify; temporary coexistence allowed to keep maintenance manageable",
       "ownership": "the beliefs are the subject's own fallible judgments and the starting point of reasoning across sessions; check them against new evidence, recalibrate confidence and revise promptly",
-      "update_timing": "save belief, confidence and grounds with write_entry when reaching a reusable understanding, settling a key design, research or engineering decision, finding a non-obvious pattern or counterexample, or materially changing confidence; keep logs and to-dos outside the library"
+      "update_timing": "save belief, confidence and grounds with create_entry or update_entry when reaching a reusable understanding, settling a key design, research or engineering decision, finding a non-obvious pattern or counterexample, or materially changing confidence; keep logs and to-dos outside the library"
     },
     "result_channel": {
       "option": "coglib-mcp --result-channel text|both",
@@ -213,7 +216,7 @@
       "completeness": "the rendered view includes every field the AI may need for its next step, including revision, request_id, address_mappings, related_concepts, lost_related_concepts and review details"
     },
     "transactional_idempotency": {
-      "scope": "write_entry, manage_concept and rename_library share each library's idempotency namespace; the creation branch of bind_library uses a separate namespace in the registry",
+      "scope": "create_entry, update_entry, delete_entry and ack_review, create_concept, update_concept, readdress_concept, delete_concept, move_entry, differentiate_concept and merge_concept and rename_library share each library's idempotency namespace; the creation branch of bind_library uses a separate namespace in the registry",
       "canonical_comparison": "compare tool name and canonical arguments with request_id removed, recursively ordered object keys, and original values and array order retained; mismatches return IDEMPOTENCY_CONFLICT",
       "transaction": "persist the idempotency record and base receipt in the same SQLite transaction as mutation and audit; creation uses its publication transaction in registry.db",
       "replay": "replay first checks session ownership and binding generation inside the per-library gate and returns SESSION_REBOUND when the original session has lost ownership. A rename replay returns the saved receipt; entry and concept replays add the current review reminder if any. Replays keep content, audit, revision and usage order"
@@ -230,14 +233,25 @@
     "query_concept",
     "query_entry",
     "search_entries",
-    "write_entry",
-    "manage_concept"
+    "list_reviews",
+    "create_entry",
+    "update_entry",
+    "delete_entry",
+    "ack_review",
+    "create_concept",
+    "update_concept",
+    "readdress_concept",
+    "delete_concept",
+    "move_entry",
+    "differentiate_concept",
+    "merge_concept"
   ],
   "strictly_readonly_tools": [
     "coglib_guide",
     "list_libraries",
     "view_index",
-    "search_entries"
+    "search_entries",
+    "list_reviews"
   ],
   "content_read_tools": [
     "query_concept",
@@ -491,33 +505,23 @@
       }
     },
     {
-      "name": "write_entry",
-      "description": "Create, revise or delete an entry, or clear grey reviews. Write back as soon as your understanding changes (a reusable insight, a key decision, a pattern or counterexample, a real shift in confidence) rather than at the end of the task; logs and to-dos stay outside the library. create: choose a free entry_ip in an existing concept and give all four fields. update: an actual change clears the entry's grey reviews and notifies its direct downstream entries; identical content keeps reviews, revision and usage order. Clear a black link by removing the dead @IP from the text or deleting the downstream entry. ack_review without target_ip clears all grey reviews and keeps black links; a black target is an error. The receipt shows the related concepts of the entry's concept, and <coglib:review_alert> while reviews remain.",
+      "name": "list_reviews",
+      "description": "List every pending review in the bound library, and nothing else: black links first, then grey reviews, grouped by the entry they reference. Use it to work through reviews without loading the whole index; write receipts show only the reviews a write raised or that sit in the concepts it touched, and point here for the rest. Read-only; changes nothing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "create_entry",
+      "description": "Add a new belief to an existing concept. Required: entry_ip (a free address in that concept, e.g. METHOD-3), belief (up to 1000 characters), confidence (high, medium or low), explanation (up to 6000 characters) and evidence_chain (up to 4000 characters). Every @IP you write must point to another live entry. A concept holds at most 10 live entries; view_index and query_concept show each concept's count as n/10. If the concept is full, fold the new belief into an existing entry with update_entry, or differentiate_concept part of it first. Write back as soon as your understanding changes (a reusable insight, a key decision, a pattern or counterexample, a real shift in confidence) rather than at the end of the task; logs and to-dos stay outside the library. The receipt shows the concept's capacity and related concepts, and <coglib:review_alert> while reviews remain.",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "action": {
-            "type": "string",
-            "enum": [
-              "create",
-              "update",
-              "delete",
-              "ack_review"
-            ],
-            "minLength": 1
-          },
           "entry_ip": {
+            "description": "The new entry's address: an existing concept's IP, a hyphen and a free number from 1 to 999999999, e.g. METHOD-3.",
             "type": "string",
-            "description": "Exact entry address, e.g. METHOD-2, numbered 1..999999999. For create, choose a free address in the concept.",
-            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
-            "minLength": 1,
-            "not": {
-              "pattern": "[^A-Z0-9-]"
-            }
-          },
-          "target_ip": {
-            "type": "string",
-            "description": "ack_review only. Clears only that grey review; a black target is an error. Omit to clear all grey reviews (an error if there are none).",
             "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
             "minLength": 1,
             "not": {
@@ -525,183 +529,186 @@
             }
           },
           "belief": {
+            "description": "What you immediately believe when this matter comes to mind: an idea, proposition, view, understanding or hypothesis, complete in itself. Shown in full when its concept is expanded. Up to 1000 characters.",
             "type": "string",
-            "description": "What you immediately believe when this matter comes to mind: an idea, proposition, view, understanding or hypothesis, complete in itself. Shown in full when its concept is expanded; up to 1000 characters.",
             "minLength": 1,
             "maxLength": 1000,
             "pattern": "\\S"
           },
           "confidence": {
+            "description": "Your own sense of how reliable this belief is: high, medium or low.",
             "type": "string",
             "enum": [
               "high",
               "medium",
               "low"
             ],
-            "description": "Your own sense of how reliable this belief is: high, medium or low.",
             "minLength": 1
           },
           "explanation": {
+            "description": "What comes up when you attend to this belief and think a little further: a more specific understanding, background, connections, reasoning, motive or inference. Shown on deep read. Up to 6000 characters.",
             "type": "string",
-            "description": "What comes up when you attend to this belief and think a little further: a more specific understanding, background, connections, reasoning, motive or inference. Shown on deep read; up to 6000 characters.",
             "maxLength": 6000,
             "minLength": 1,
             "pattern": "\\S"
           },
           "evidence_chain": {
+            "description": "The grounds for the belief, explanation and confidence: public evidence, consensus, authoritative sources or sound reasoning. Leave a pointer where traceable and keep the needed content where not. Shown on deep read. Up to 4000 characters.",
             "type": "string",
-            "description": "The grounds for the belief, explanation and confidence: public evidence, consensus, authoritative sources or sound reasoning. Leave a pointer where traceable and keep the needed content where not. Shown on deep read; up to 4000 characters.",
             "maxLength": 4000,
             "minLength": 1,
             "pattern": "\\S"
           },
           "request_id": {
+            "description": "Optional idempotency key: reuse a key only to retry the same call with the same arguments.",
             "type": "string",
-            "description": "Optional durable idempotency key. Within a library, one key may only retry the same tool with the same arguments.",
             "minLength": 1,
             "pattern": "\\S"
           }
         },
         "required": [
-          "action",
-          "entry_ip"
+          "entry_ip",
+          "belief",
+          "confidence",
+          "explanation",
+          "evidence_chain"
         ],
-        "additionalProperties": false,
-        "oneOf": [
-          {
-            "properties": {
-              "action": {
-                "const": "create"
-              },
-              "entry_ip": {},
-              "belief": {},
-              "confidence": {},
-              "explanation": {},
-              "evidence_chain": {},
-              "request_id": {}
-            },
-            "required": [
-              "action",
-              "entry_ip",
-              "belief",
-              "confidence",
-              "explanation",
-              "evidence_chain"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "properties": {
-              "action": {
-                "const": "update"
-              },
-              "entry_ip": {},
-              "belief": {},
-              "confidence": {},
-              "explanation": {},
-              "evidence_chain": {},
-              "request_id": {}
-            },
-            "required": [
-              "action",
-              "entry_ip"
-            ],
-            "anyOf": [
-              {
-                "required": [
-                  "belief"
-                ]
-              },
-              {
-                "required": [
-                  "confidence"
-                ]
-              },
-              {
-                "required": [
-                  "explanation"
-                ]
-              },
-              {
-                "required": [
-                  "evidence_chain"
-                ]
-              }
-            ],
-            "additionalProperties": false
-          },
-          {
-            "properties": {
-              "action": {
-                "const": "delete"
-              },
-              "entry_ip": {},
-              "request_id": {}
-            },
-            "required": [
-              "action",
-              "entry_ip"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "properties": {
-              "action": {
-                "const": "ack_review"
-              },
-              "entry_ip": {},
-              "target_ip": {},
-              "request_id": {}
-            },
-            "required": [
-              "action",
-              "entry_ip"
-            ],
-            "additionalProperties": false
-          }
-        ]
+        "additionalProperties": false
       }
     },
     {
-      "name": "manage_concept",
-      "description": "Shape your concepts. A concept is anything you have come to see as one thing and hold beliefs about together, concrete or abstract: the user you work with, this codebase, a specific bug, a project, a method, a question. Its name says what you call it, its understanding says what you take it to be as a whole, and its entries are sharper beliefs about it. A good concept is one you would want to recall as a whole when it comes up. If you cannot state its understanding without listing sub-topics, it is too broad: differentiate it. If it would only ever hold one belief, that belief probably belongs in a broader concept. Actions: create; update (name and/or understanding); readdress (change only the IP; live @IP references follow); delete (cascade=true for a non-empty concept; surviving downstream entries get black links); move_entry; differentiate (when part of a concept has become clear enough to stand on its own, it becomes a new concept linked to its origin as a related concept; differentiate by what you now understand, not by time, session or capacity); merge (when you come to see two concepts as one; the source's related concepts carry over to the target). Relocations preflight the full destination, black locks, capacity and rewritten field lengths. Receipts show related concepts, and <coglib:review_alert> while reviews remain.",
+      "name": "update_entry",
+      "description": "Revise an existing entry. Required: entry_ip, plus at least one of belief (up to 1000 characters), confidence (high, medium or low), explanation (up to 6000 characters) and evidence_chain (up to 4000 characters); fields you omit stay as they are. Every @IP you write must point to another live entry. Prefer sharpening an existing belief over adding a near-duplicate. An actual change clears the entry's own grey reviews; a change to belief or confidence also notifies its direct downstream entries, while explanation and evidence_chain changes do not. Identical content changes nothing. To clear a black link in this entry, remove the dead @IP from its text.",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "action": {
+          "entry_ip": {
+            "description": "Exact entry address, e.g. METHOD-3.",
+            "type": "string",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "belief": {
+            "description": "What you immediately believe when this matter comes to mind: an idea, proposition, view, understanding or hypothesis, complete in itself. Shown in full when its concept is expanded. Up to 1000 characters.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "pattern": "\\S"
+          },
+          "confidence": {
+            "description": "Your own sense of how reliable this belief is: high, medium or low.",
             "type": "string",
             "enum": [
-              "create",
-              "update",
-              "readdress",
-              "delete",
-              "move_entry",
-              "differentiate",
-              "merge"
+              "high",
+              "medium",
+              "low"
             ],
             "minLength": 1
           },
+          "explanation": {
+            "description": "What comes up when you attend to this belief and think a little further: a more specific understanding, background, connections, reasoning, motive or inference. Shown on deep read. Up to 6000 characters.",
+            "type": "string",
+            "maxLength": 6000,
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "evidence_chain": {
+            "description": "The grounds for the belief, explanation and confidence: public evidence, consensus, authoritative sources or sound reasoning. Leave a pointer where traceable and keep the needed content where not. Shown on deep read. Up to 4000 characters.",
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "request_id": {
+            "description": "Optional idempotency key: reuse a key only to retry the same call with the same arguments.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "entry_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "delete_entry",
+      "description": "Delete an entry. Required: entry_ip. Entries that reference it get black links; the receipt lists them. Remove the dead @IP from their text or delete them.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entry_ip": {
+            "description": "Exact entry address, e.g. METHOD-3.",
+            "type": "string",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "request_id": {
+            "description": "Optional idempotency key: reuse a key only to retry the same call with the same arguments.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "entry_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ack_review",
+      "description": "Confirm that an entry still holds after an entry it references was revised, clearing grey reviews without changing its text. Required: entry_ip. Optional: target_ip to clear only the review raised by that referenced entry; omit it to clear all grey reviews on this entry. A black link cannot be acknowledged: remove the dead @IP or delete the entry.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entry_ip": {
+            "description": "Exact entry address, e.g. METHOD-3.",
+            "type": "string",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "target_ip": {
+            "description": "Optional address of one referenced entry: clears only the grey review that entry raised. Omit to clear all grey reviews on this entry.",
+            "type": "string",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "request_id": {
+            "description": "Optional idempotency key: reuse a key only to retry the same call with the same arguments.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "entry_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "create_concept",
+      "description": "Create a concept: anything you have come to see as one thing and hold beliefs about together, concrete or abstract (the user you work with, this codebase, a specific bug, a method, a question). Required: concept_ip (uppercase letters A-Z only, no digits, underscores or hyphens, e.g. METHOD), name (up to 120 characters, any language) and understanding (up to 500 characters: what you take it to be as a whole, in a few sentences; specific facts belong in entries). A good concept is one you would want to recall as a whole. If you cannot state its understanding without listing sub-topics, it is too broad; if it would only ever hold one belief, that belief belongs in a broader concept.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
           "concept_ip": {
+            "description": "The new concept's IP: a short, stable address in uppercase letters A-Z only, no digits, underscores or hyphens, e.g. METHOD. Say what the concept is through name and understanding.",
             "type": "string",
-            "description": "Exact concept IP in uppercase letters, e.g. METHOD: a short, stable address. Say what the concept is through name and understanding.",
-            "pattern": "^[A-Z]+$",
-            "minLength": 1,
-            "not": {
-              "pattern": "[^A-Z]"
-            }
-          },
-          "new_concept_ip": {
-            "type": "string",
-            "description": "readdress or differentiate: the new concept IP, in uppercase letters.",
-            "pattern": "^[A-Z]+$",
-            "minLength": 1,
-            "not": {
-              "pattern": "[^A-Z]"
-            }
-          },
-          "target_concept_ip": {
-            "type": "string",
-            "description": "move_entry or merge: the target concept IP, in uppercase letters.",
             "pattern": "^[A-Z]+$",
             "minLength": 1,
             "not": {
@@ -709,35 +716,231 @@
             }
           },
           "name": {
+            "description": "What you call this concept, in any language; it need not be unique. Up to 120 characters.",
             "type": "string",
-            "description": "What you call this concept, in any language; up to 120 characters. Need not be unique. Revise it as your understanding deepens; addresses and references are unaffected.",
             "minLength": 1,
             "maxLength": 120,
             "pattern": "\\S"
           },
           "understanding": {
+            "description": "What you currently take this concept to be as a whole, in a few sentences; specific facts belong in entries. Up to 500 characters.",
             "type": "string",
-            "description": "Your current understanding of what this concept is, as a whole, in a few sentences. Entries refine it with sharper beliefs. Revise it as your understanding deepens. Up to 500 characters; always visible in the index.",
             "minLength": 1,
             "maxLength": 500,
             "pattern": "\\S"
           },
-          "entry_ip": {
+          "request_id": {
+            "description": "Optional idempotency key: reuse a key only to retry the same call with the same arguments.",
             "type": "string",
-            "description": "move_entry: the exact source entry address, e.g. METHOD-1.",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "concept_ip",
+          "name",
+          "understanding"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "update_concept",
+      "description": "Revise a concept's name or understanding as your understanding deepens. Required: concept_ip, plus at least one of name (up to 120 characters) and understanding (up to 500 characters). Addresses and references are unaffected.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ip": {
+            "description": "Exact concept IP, e.g. METHOD (uppercase letters A-Z only, no digits, underscores or hyphens).",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "name": {
+            "description": "What you call this concept, in any language; it need not be unique. Up to 120 characters.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "\\S"
+          },
+          "understanding": {
+            "description": "What you currently take this concept to be as a whole, in a few sentences; specific facts belong in entries. Up to 500 characters.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "\\S"
+          },
+          "request_id": {
+            "description": "Optional idempotency key: reuse a key only to retry the same call with the same arguments.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "concept_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "readdress_concept",
+      "description": "Change only a concept's IP. Required: concept_ip and new_concept_ip (uppercase letters A-Z only). Its entries' addresses and every live @IP reference to them follow automatically.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ip": {
+            "description": "Exact concept IP, e.g. METHOD (uppercase letters A-Z only, no digits, underscores or hyphens).",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "new_concept_ip": {
+            "description": "The new concept IP: uppercase letters A-Z only, no digits, underscores or hyphens, e.g. METHODS.",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "request_id": {
+            "description": "Optional idempotency key: reuse a key only to retry the same call with the same arguments.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "concept_ip",
+          "new_concept_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "delete_concept",
+      "description": "Delete a concept. Required: concept_ip. Optional: cascade=true to delete a non-empty concept together with its entries; entries elsewhere that referenced them get black links. Its related-concept links are dropped, and the receipt lists them.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ip": {
+            "description": "Exact concept IP, e.g. METHOD (uppercase letters A-Z only, no digits, underscores or hyphens).",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "cascade": {
+            "description": "Set true to delete a non-empty concept together with its entries.",
+            "type": "boolean",
+            "default": false
+          },
+          "request_id": {
+            "description": "Optional idempotency key: reuse a key only to retry the same call with the same arguments.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "concept_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "move_entry",
+      "description": "Move one entry into another concept. Required: entry_ip and target_concept_ip. Optional: target_entry_number (omit to keep the current number). The target concept must have room (at most 10 live entries). Live @IP references follow automatically.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entry_ip": {
+            "description": "Exact entry address, e.g. METHOD-3.",
+            "type": "string",
             "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
             "minLength": 1,
             "not": {
               "pattern": "[^A-Z0-9-]"
             }
           },
+          "target_concept_ip": {
+            "description": "The target concept's IP, e.g. METHOD (uppercase letters A-Z only, no digits, underscores or hyphens).",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
           "target_entry_number": {
+            "description": "Optional number from 1 to 999999999 in the target concept; omit to keep the entry's current number.",
             "type": "integer",
             "minimum": 1,
-            "maximum": 999999999,
-            "description": "move_entry only: the entry number 1..999999999 in target_concept_ip. Omit to keep the original number (checked in preflight)."
+            "maximum": 999999999
+          },
+          "request_id": {
+            "description": "Optional idempotency key: reuse a key only to retry the same call with the same arguments.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "entry_ip",
+          "target_concept_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "differentiate_concept",
+      "description": "When part of a concept has become clear enough to stand on its own, move those entries into a new concept that stays linked to the source as a related concept. Required: concept_ip (the source), new_concept_ip (uppercase letters A-Z only), name (up to 120 characters), understanding (up to 500 characters) and entry_ips (1 to 10 entries of the source). Optional: entry_number_map. Differentiate by what you now understand, not by time, session or capacity; afterwards revise the source's understanding with update_concept to reflect what remains.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ip": {
+            "description": "The source concept's IP, e.g. METHOD (uppercase letters A-Z only, no digits, underscores or hyphens).",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "new_concept_ip": {
+            "description": "The new concept IP: uppercase letters A-Z only, no digits, underscores or hyphens, e.g. METHODS.",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "name": {
+            "description": "What you call this concept, in any language; it need not be unique. Up to 120 characters.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "\\S"
+          },
+          "understanding": {
+            "description": "What you currently take this concept to be as a whole, in a few sentences; specific facts belong in entries. Up to 500 characters.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "\\S"
           },
           "entry_ips": {
+            "description": "The source's entries that move into the new concept, e.g. [\"METHOD-2\", \"METHOD-5\"]; 1 to 10 addresses.",
             "type": "array",
             "items": {
               "type": "string",
@@ -750,12 +953,11 @@
             },
             "minItems": 1,
             "maxItems": 10,
-            "uniqueItems": true,
-            "description": "differentiate: the entries that move from the source concept into the new one."
+            "uniqueItems": true
           },
           "entry_number_map": {
+            "description": "Optional: new numbers in the destination for moved entries, e.g. {\"METHOD-1\": 4}; entries not listed keep their numbers.",
             "type": "object",
-            "description": "differentiate or merge only: map moved source entry IPs to integer numbers 1..999999999 in the destination, e.g. {\"OLD-1\": 4}. Other entries keep their original numbers (checked in preflight).",
             "propertyNames": {
               "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
               "not": {
@@ -768,158 +970,74 @@
               "maximum": 999999999
             }
           },
-          "cascade": {
-            "type": "boolean",
-            "default": false,
-            "description": "Set true to delete a non-empty concept together with its entries."
-          },
           "request_id": {
+            "description": "Optional idempotency key: reuse a key only to retry the same call with the same arguments.",
             "type": "string",
-            "description": "Optional durable idempotency key. Within a library, one key may only retry the same tool with the same arguments.",
             "minLength": 1,
             "pattern": "\\S"
           }
         },
         "required": [
-          "action"
+          "concept_ip",
+          "new_concept_ip",
+          "name",
+          "understanding",
+          "entry_ips"
         ],
-        "additionalProperties": false,
-        "oneOf": [
-          {
-            "properties": {
-              "action": {
-                "const": "create"
-              },
-              "concept_ip": {},
-              "name": {},
-              "understanding": {},
-              "request_id": {}
-            },
-            "required": [
-              "action",
-              "concept_ip",
-              "name",
-              "understanding"
-            ],
-            "additionalProperties": false
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "merge_concept",
+      "description": "When you come to see two concepts as one, merge the source into the target: its entries move over and its related concepts carry over. Required: concept_ip (the source) and target_concept_ip. Optional: entry_number_map. The target must have room for every moved entry (at most 10 live entries). Afterwards revise the target's name and understanding with update_concept.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ip": {
+            "description": "The source concept's IP, e.g. METHOD (uppercase letters A-Z only, no digits, underscores or hyphens).",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
           },
-          {
-            "properties": {
-              "action": {
-                "const": "update"
-              },
-              "concept_ip": {},
-              "name": {},
-              "understanding": {},
-              "request_id": {}
-            },
-            "required": [
-              "action",
-              "concept_ip"
-            ],
-            "anyOf": [
-              {
-                "required": [
-                  "name"
-                ]
-              },
-              {
-                "required": [
-                  "understanding"
-                ]
+          "target_concept_ip": {
+            "description": "The target concept's IP, e.g. METHOD (uppercase letters A-Z only, no digits, underscores or hyphens).",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "entry_number_map": {
+            "description": "Optional: new numbers in the destination for moved entries, e.g. {\"METHOD-1\": 4}; entries not listed keep their numbers.",
+            "type": "object",
+            "propertyNames": {
+              "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+              "not": {
+                "pattern": "[^A-Z0-9-]"
               }
-            ],
-            "additionalProperties": false
-          },
-          {
-            "properties": {
-              "action": {
-                "const": "readdress"
-              },
-              "concept_ip": {},
-              "new_concept_ip": {},
-              "request_id": {}
             },
-            "required": [
-              "action",
-              "concept_ip",
-              "new_concept_ip"
-            ],
-            "additionalProperties": false
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999999
+            }
           },
-          {
-            "properties": {
-              "action": {
-                "const": "delete"
-              },
-              "concept_ip": {},
-              "cascade": {},
-              "request_id": {}
-            },
-            "required": [
-              "action",
-              "concept_ip"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "properties": {
-              "action": {
-                "const": "move_entry"
-              },
-              "entry_ip": {},
-              "target_concept_ip": {},
-              "target_entry_number": {},
-              "request_id": {}
-            },
-            "required": [
-              "action",
-              "entry_ip",
-              "target_concept_ip"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "properties": {
-              "action": {
-                "const": "differentiate"
-              },
-              "concept_ip": {},
-              "new_concept_ip": {},
-              "name": {},
-              "understanding": {},
-              "entry_ips": {},
-              "entry_number_map": {},
-              "request_id": {}
-            },
-            "required": [
-              "action",
-              "concept_ip",
-              "new_concept_ip",
-              "name",
-              "understanding",
-              "entry_ips"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "properties": {
-              "action": {
-                "const": "merge"
-              },
-              "concept_ip": {},
-              "target_concept_ip": {},
-              "entry_number_map": {},
-              "request_id": {}
-            },
-            "required": [
-              "action",
-              "concept_ip",
-              "target_concept_ip"
-            ],
-            "additionalProperties": false
+          "request_id": {
+            "description": "Optional idempotency key: reuse a key only to retry the same call with the same arguments.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
           }
-        ]
+        },
+        "required": [
+          "concept_ip",
+          "target_concept_ip"
+        ],
+        "additionalProperties": false
       }
     }
   ],
@@ -933,7 +1051,7 @@
     "payload_location": "rendered in content[0].text; also structuredContent with --result-channel both",
     "details_rule": "an object; {} when there is nothing to add",
     "codes": {
-      "INVALID_ARGUMENT": "The arguments do not match the tool schema or input constraints; correct them as described in the parameter descriptions.",
+      "INVALID_ARGUMENT": "The arguments do not match this tool's contract; the details say what to change.",
       "BINDING_REQUIRED": "This session is not bound to a library yet; call bind_library first.",
       "SESSION_ALREADY_BOUND": "This session is already bound to a library; keep using that one.",
       "SESSION_REBOUND": "This session no longer has access to the library; confirm which subject to continue.",
@@ -943,7 +1061,7 @@
       "CONCEPT_NOT_FOUND": "No concept has this IP; check the address.",
       "ENTRY_NOT_FOUND": "No entry has this IP; check the address.",
       "CONCEPT_EXISTS": "A concept already uses this IP; choose another.",
-      "CONCEPT_FULL": "The concept would exceed 10 live entries. Consider deepening it first: consolidate or revise entries into sharper beliefs. If part of it now stands on its own, differentiate that part.",
+      "CONCEPT_FULL": "This would put more than 10 live entries in the concept, the limit. Make room first: fold a belief into an existing entry with update_entry, delete an entry that no longer holds, or, if part of the concept now stands on its own, differentiate_concept that part.",
       "CONCEPT_NOT_EMPTY": "The concept still has entries; deal with them first, or set cascade=true.",
       "ADDRESS_OCCUPIED": "This entry address is in use; choose another number.",
       "BLACK_IP_LOCKED": "A black link still locks this address; clear the link or choose another address.",
@@ -962,22 +1080,35 @@
     "code_details": {
       "RELOCATION_CONFLICT": "conflicts is an array; each row has kind (batch_duplicate, occupied or black_locked), destination_ip and source_entry_ips (empty for a concept-wide black lock with no incoming entry).",
       "REWRITE_EXCEEDS_LIMIT": "violations is an array; each row has the pre-operation entry_ip, field and resulting_length in Unicode code points."
+    },
+    "invalid_argument_reasons": {
+      "missing": "missing required field(s): {fields}",
+      "unexpected": "unexpected field {field}; this tool accepts: {accepted}",
+      "too_long": "{length} characters; the limit is {limit}",
+      "blank": "must contain non-whitespace text",
+      "concept_ip_pattern": "must be uppercase letters A-Z only (no digits, underscores or hyphens), e.g. METHOD",
+      "entry_ip_pattern": "must be a concept IP, a hyphen and a number from 1, e.g. METHOD-3 (concept IP in uppercase letters A-Z only)",
+      "enum": "must be one of: {values}",
+      "update_entry_empty": "give at least one of: belief, confidence, explanation, evidence_chain",
+      "update_concept_empty": "give at least one of: name, understanding"
     }
   },
   "receipt_fields": {
+    "concept_ip": "the concept address acted on in a concept receipt, using the original address for relocation actions",
+    "entry_ip": "the original entry address acted on by move_entry",
     "bind_library": "status is bound or pending_approval, with library_id and library_name. A pending receipt adds request_id and message.",
-    "write_entry": "entry_ip, status (the action), revision. Depending on the action: field_lengths (Unicode code points), references, affected_references, retained_fields with retained_fields_notice when deeper fields were kept, and concepts (the entry's concept with name and related_concepts) for create, update and delete.",
-    "manage_concept": "action, revision. address_mappings (from, to) when addresses change; auto_rewritten_references (entry_ip, field, from_ip, to_ip, occurrences) with auto_rewrite_notice when other entries' references were rewritten; affected_references and lost_related_concepts when a concept is deleted; concepts (each with concept_ip, name and related_concepts) for the concepts touched; duplicate_name_concept_ips when a name is shared; hints (a list of strings) after differentiate, merge or a duplicate name.",
+    "create_entry, update_entry, delete_entry and ack_review": "entry_ip, status (the action), revision. Depending on the action: field_lengths (Unicode code points), references, affected_references, retained_fields with retained_fields_notice when deeper fields were kept, and concepts (the entry's concept with name and related_concepts) for create_entry, update_entry and delete_entry.",
+    "create_concept, update_concept, readdress_concept, delete_concept, move_entry, differentiate_concept and merge_concept": "action, revision. address_mappings (from, to) when addresses change; auto_rewritten_references (entry_ip, field, from_ip, to_ip, occurrences) with auto_rewrite_notice when other entries' references were rewritten; affected_references and lost_related_concepts when a concept is deleted; concepts (each with concept_ip, name and related_concepts) for the concepts touched; duplicate_name_concept_ips when a name is shared; hints (a list of strings) after differentiate_concept, merge_concept or a duplicate name.",
     "related_concepts": "a list of {concept_ip, name}, ordered by concept_ip.",
     "affected_references": "each row has downstream entry_ip, upstream target_ip, field, occurrences and review_level (grey_updated, black_deleted, or null when co-deleted in a cascade).",
-    "pending_reviews_reminder": "returned with successful write_entry and manage_concept receipts and creation-binding replays while reviews remain. Each row has entry_ip, fields, target_ip, event (updated or deleted) and level (grey or black). Idempotent replays regenerate it from the current library.",
+    "pending_reviews_reminder": "returned with successful create_entry, update_entry, delete_entry and ack_review, create_concept, update_concept, readdress_concept, delete_concept, move_entry, differentiate_concept and merge_concept receipts and creation-binding replays while reviews remain. Each row has entry_ip, fields, target_ip, event (updated or deleted) and level (grey or black). Idempotent replays regenerate it from the current library.",
     "rename_library": "status is renamed, with library_id, previous_name (null if previously unnamed) and library_name.",
     "duplicate_name_warning": "when creating or renaming a library whose name another active library uses, the receipt adds duplicate_name_library_ids and duplicate_name_warning."
   },
   "receipt_hints": {
-    "differentiate": "{new_concept_ip} now stands on its own. Consider revising {concept_ip}'s understanding to reflect what remains.",
-    "merge": "{concept_ip} is now part of {target_concept_ip}. Consider revising {target_concept_ip}'s name and understanding to reflect the merged whole.",
-    "duplicate_concept_name": "Another concept already has this name. If they are the same concept, consider merging them."
+    "differentiate": "{new_concept_ip} now stands on its own. Consider revising {concept_ip}'s understanding with update_concept to reflect what remains.",
+    "merge": "{concept_ip} is now part of {target_concept_ip}. Consider revising {target_concept_ip}'s name and understanding with update_concept to reflect the merged whole.",
+    "duplicate_concept_name": "Another concept already has this name. If they are the same concept, consider merge_concept."
   },
   "example_tool_calls": [
     {
@@ -1039,9 +1170,8 @@
       }
     },
     {
-      "name": "write_entry",
+      "name": "create_entry",
       "arguments": {
-        "action": "create",
         "entry_ip": "FRUIT-1",
         "belief": "Apples are red.",
         "confidence": "high",
@@ -1050,49 +1180,43 @@
       }
     },
     {
-      "name": "write_entry",
+      "name": "update_entry",
       "arguments": {
-        "action": "update",
         "entry_ip": "FRUIT-1",
         "confidence": "low"
       }
     },
     {
-      "name": "write_entry",
+      "name": "ack_review",
       "arguments": {
-        "action": "ack_review",
         "entry_ip": "MODEL-2",
         "target_ip": "METHOD-1"
       }
     },
     {
-      "name": "write_entry",
+      "name": "delete_entry",
       "arguments": {
-        "action": "delete",
         "entry_ip": "FRUIT-1"
       }
     },
     {
-      "name": "manage_concept",
+      "name": "create_concept",
       "arguments": {
-        "action": "create",
         "concept_ip": "FRUIT",
         "name": "Fruit",
         "understanding": "The fruit I meet in everyday life: how it looks, tastes and differs from vegetables."
       }
     },
     {
-      "name": "manage_concept",
+      "name": "update_concept",
       "arguments": {
-        "action": "update",
         "concept_ip": "FRUIT",
         "understanding": "Fleshy, seed-bearing produce eaten raw or sweet; distinct from vegetables by botany and by use."
       }
     },
     {
-      "name": "manage_concept",
+      "name": "differentiate_concept",
       "arguments": {
-        "action": "differentiate",
         "concept_ip": "FRUIT",
         "new_concept_ip": "CITRUS",
         "name": "Citrus",
@@ -1104,18 +1228,16 @@
       }
     },
     {
-      "name": "manage_concept",
+      "name": "move_entry",
       "arguments": {
-        "action": "move_entry",
         "entry_ip": "FRUIT-1",
         "target_concept_ip": "VALIDATION",
         "target_entry_number": 3
       }
     },
     {
-      "name": "manage_concept",
+      "name": "merge_concept",
       "arguments": {
-        "action": "merge",
         "concept_ip": "OLDMETHOD",
         "target_concept_ip": "METHOD",
         "entry_number_map": {
@@ -1226,9 +1348,8 @@
   },
   "epistemic_example": {
     "context": "how everyday belief and deeper thought are layered",
-    "tool": "write_entry",
+    "tool": "create_entry",
     "arguments": {
-      "action": "create",
       "entry_ip": "FRUIT-1",
       "belief": "Apples are red.",
       "confidence": "high",

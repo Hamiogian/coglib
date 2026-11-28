@@ -13,11 +13,11 @@ import tempfile
 from threading import Lock, RLock
 from weakref import WeakValueDictionary
 
-from .contract import error, SERVER_VERSION
+from .contract import error
 from .errors import IDEMPOTENCY_CONFLICT, INVALID_ARGUMENT, STORAGE_ERROR
 from .tokens import canonical_args_json
 
-SCHEMA_VERSION = SERVER_VERSION
+SCHEMA_VERSION = "2.0.0"
 _V1_SCHEMA_VERSIONS = frozenset({"1.0.1", "1.1.0", "1.2.0"})
 
 # Storage keeps its v1 vocabulary (families, family_ip, topic_description); the contract maps it to concepts.

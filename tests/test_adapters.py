@@ -9,15 +9,16 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from coglib import adapter
+from coglib import adapter, contract
 from coglib.contract import ADAPTER_TEXTS
-from tests import DaemonTestCase, IsolatedTestCase, PROCESS_TIMEOUT, ROOT
+from tests import ADMIN, DaemonTestCase, IsolatedTestCase, PROCESS_TIMEOUT, ROOT
 
 
 BIND_TOOL = "mcp__coglib__bind_library"
 LIBRARY_ID = "L-EXAMPLE"
 NAME = "研究"
 BRIEF = "The attention brief."
+SECTION = "# coglib: the system section."
 BOUND = f"Bound to library {LIBRARY_ID} ({NAME})."
 PENDING = f"Waiting for takeover approval: {LIBRARY_ID} ({NAME})"
 
@@ -82,7 +83,7 @@ class AdapterHookTests(IsolatedTestCase):
 
     @staticmethod
     def brief(workspace, library_id):
-        return {"library_id": library_id, "library_name": NAME, "brief": BRIEF}
+        return {"library_id": library_id, "library_name": NAME, "brief": BRIEF, "system_section": SECTION}
 
     def run_hook(self, harness, command, payload):
         stdin = StringIO(json.dumps(payload))
@@ -128,17 +129,16 @@ class AdapterHookTests(IsolatedTestCase):
         self.assertEqual(self.post_bind("claude-code", tool_name="mcp__coglib__view_index"), "")
         self.get_brief.assert_not_called()
         result = self.post_bind("claude-code", {"content": [text_block(BOUND)]})
-        self.assertEqual(json.loads(result), context("PostToolUse", BRIEF))
+        self.assertEqual(json.loads(result), context("PostToolUse", SECTION))
         self.get_brief.assert_called_once_with(self.workspace, LIBRARY_ID)
 
     def test_claude_session_start(self):
         self.post_bind("claude-code")
-        resume = ADAPTER_TEXTS["resume"].format(library_name=NAME, library_id=LIBRARY_ID)
         for source in ("compact", "resume", "startup", "clear"):
             with self.subTest(source=source):
                 result = self.run_hook("claude-code", "session-start", {"session_id": "session-1", "source": source})
                 if source in ("compact", "resume"):
-                    self.assertEqual(json.loads(result), context("SessionStart", f"{resume}\n\n{BRIEF}"))
+                    self.assertEqual(json.loads(result), context("SessionStart", SECTION))
                 else:
                     self.assertEqual(result, "")
         self.assertEqual(self.run_hook("claude-code", "session-start", {
@@ -155,12 +155,11 @@ class AdapterHookTests(IsolatedTestCase):
 
     def test_codex_post_tool_use_and_session_start(self):
         structured = {"status": "bound", "library_id": LIBRARY_ID}
-        self.assertEqual(json.loads(self.post_bind("codex", structured)), context("PostToolUse", BRIEF))
+        self.assertEqual(json.loads(self.post_bind("codex", structured)), context("PostToolUse", SECTION))
         self.assertEqual(self.post_bind("codex", {"status": "pending_approval", "library_id": "L-OTHER"}), "")
-        resume = ADAPTER_TEXTS["resume"].format(library_name=NAME, library_id=LIBRARY_ID)
         for source in ("resume", "compact"):
             result = self.run_hook("codex", "session-start", {"session_id": "session-1", "source": source})
-            self.assertEqual(json.loads(result), context("SessionStart", f"{resume}\n\n{BRIEF}"))
+            self.assertEqual(json.loads(result), context("SessionStart", SECTION))
         self.assertEqual(self.run_hook("codex", "session-start", {"session_id": "session-1", "source": "startup"}), "")
 
     def test_hook_handles_provider_failure(self):
@@ -194,7 +193,7 @@ class AdapterHookTests(IsolatedTestCase):
         self.assertEqual(self.agy_hook(), {})
         self.get_brief.assert_not_called()
         self.list_libraries.return_value = [self.library()]
-        self.assertEqual(self.agy_hook(), {"injectSteps": [{"systemMessage": {"systemMessage": BRIEF}}]})
+        self.assertEqual(self.agy_hook(), {"injectSteps": [{"systemMessage": {"systemMessage": SECTION}}]})
         self.assertEqual(self.agy_hook(), {})
         self.get_brief.assert_called_once_with(self.workspace, LIBRARY_ID)
 
@@ -216,7 +215,7 @@ class AdapterHookTests(IsolatedTestCase):
         self.assertEqual(self.agy_hook(), {})
         self.get_brief.assert_not_called()
         self.list_libraries.return_value = [latest, self.library()]
-        self.assertEqual(self.agy_hook(), {"injectSteps": [{"systemMessage": {"systemMessage": BRIEF}}]})
+        self.assertEqual(self.agy_hook(), {"injectSteps": [{"systemMessage": {"systemMessage": SECTION}}]})
         self.get_brief.assert_called_once_with(self.workspace, "L-NEW")
 
     def test_agy_reads_bind_args_from_a_lazy_call_mcp_tool_wrapper(self):
@@ -229,7 +228,7 @@ class AdapterHookTests(IsolatedTestCase):
                 self.get_brief.reset_mock()
                 self.assertEqual(self.agy_hook({}, toolCall={"name": "call_mcp_tool", "args": args}), {})
                 self.list_libraries.return_value = [self.library()]
-                self.assertEqual(self.agy_hook(), {"injectSteps": [{"systemMessage": {"systemMessage": BRIEF}}]})
+                self.assertEqual(self.agy_hook(), {"injectSteps": [{"systemMessage": {"systemMessage": SECTION}}]})
                 self.list_libraries.return_value = []
         self.assertEqual(self.agy_hook({}, toolCall={"name": "call_mcp_tool",
                                                   "args": {"tool": "view_index", "arguments": {}}}, conversation="x"), {})
@@ -289,38 +288,44 @@ class AdapterInstallTests(IsolatedTestCase):
         self.assertTrue(contents.startswith(prefix))
         self.assertEqual(contents.count(expected), 1)
 
-    def test_claude_settings_and_rules(self):
+    def test_claude_installs_the_plugin_and_retires_v2_0_hooks_and_anchor(self):
         path = self.project / ".claude" / "settings.json"
         path.parent.mkdir()
-        hook_entry = {"type": "command", "command": "./unrelated"}
-        other_groups = [{"matcher": "Write", "hooks": [hook_entry]}]
+        unrelated = {"type": "command", "command": "./unrelated"}
+        legacy = {"type": "command", "command": f"{shlex.quote(str(hook('claude-code')))} post-tool-use --workspace /w"}
         original = {
             "permissions": {"allow": ["Read"]}, "hooks": {
-                "PreToolUse": other_groups,
-                "PostToolUse": [{"matcher": BIND_TOOL, "hooks": [hook_entry]}],
+                "PreToolUse": [{"matcher": "Write", "hooks": [unrelated]}],
+                "PostToolUse": [{"matcher": BIND_TOOL, "hooks": [unrelated, legacy]}],
+                "PreCompact": [{"matcher": "manual|auto", "hooks": [legacy]}],
             },
         }
         path.write_text(json.dumps(original), encoding="utf-8")
         rules = self.project / "CLAUDE.md"
-        rules.write_bytes(b"# Project rules\r\n\r\nKeep this text.\r\n")
-        self.install_twice("claude-code", path, rules)
+        anchor = f"<!-- coglib:begin -->\n{ADAPTER_TEXTS['rules_anchor']}\n<!-- coglib:end -->\n"
+        rules.write_bytes(f"# Project rules\r\n\r\nKeep this text.\r\n\n{anchor}".encode())
+        plugin = self.project / ".claude" / "skills" / "coglib"
+        (plugin / "stale.txt").parent.mkdir(parents=True)
+        (plugin / "stale.txt").write_text("from an older install")
+        files = [plugin / ".claude-plugin" / "plugin.json", plugin / "hooks" / "hooks.json",
+                 plugin / "hooks" / "register.ts", plugin / "coglib.json"]
+        self.install_twice("claude-code", path, rules, *files)
+
         settings = json.loads(path.read_bytes())
-        self.assertEqual(settings["permissions"], original["permissions"])
-        self.assertEqual(settings["hooks"]["PreToolUse"], other_groups)
-        post, = settings["hooks"]["PostToolUse"]
-        self.assertEqual(post["matcher"], BIND_TOOL)
-        old, new = post["hooks"]
-        self.assertEqual(old, hook_entry)
-        self.assert_handler(new, "claude-code", "post-tool-use")
-        for event, matcher, command in (
-            ("SessionStart", "compact|resume", "session-start"),
-            ("PreCompact", "manual|auto", "pre-compact"),
-        ):
-            group, = settings["hooks"][event]
-            self.assertEqual(group["matcher"], matcher)
-            entry, = group["hooks"]
-            self.assert_handler(entry, "claude-code", command)
-        self.assert_anchor(rules, "# Project rules\r\n\r\nKeep this text.\r\n")
+        self.assertEqual(settings, {"permissions": {"allow": ["Read"]}, "hooks": {
+            "PreToolUse": [{"matcher": "Write", "hooks": [unrelated]}],
+            "PostToolUse": [{"matcher": BIND_TOOL, "hooks": [unrelated]}],
+        }})
+        self.assertEqual(rules.read_bytes(), b"# Project rules\r\n\r\nKeep this text.\r\n")
+        source = ROOT / "adapters" / "claude-code" / "plugin"
+        self.assertEqual(sorted(str(item.relative_to(plugin)) for item in plugin.rglob("*") if item.is_file()),
+                         [".claude-plugin/plugin.json", "coglib.json", "hooks/hooks.json", "hooks/register.ts"])
+        for relative in (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/register.ts"):
+            self.assertEqual((plugin / relative).read_bytes(), (source / relative).read_bytes())
+        self.assertEqual(json.loads((plugin / "coglib.json").read_bytes()), {
+            "admin": str(ROOT / "coglib" / "bin" / "coglib-admin"), "workspace": str(self.workspace),
+        })
+        self.assertEqual([item.name for item in plugin.parent.iterdir()], ["coglib"])
 
     def test_codex_hooks_config_and_rules(self):
         hooks = self.project / ".codex" / "hooks.json"
@@ -357,20 +362,31 @@ class AdapterInstallTests(IsolatedTestCase):
         self.install("codex")
         self.assertEqual(config.read_bytes(), original)
 
-    def test_agy_merges_named_hook_set_and_preserves_gemini_rules(self):
+    def test_agy_installs_a_workspace_plugin_and_retires_v2_0_wiring(self):
         hooks = self.project / ".agent" / "hooks.json"
         hooks.parent.mkdir()
         guard = {
             "enabled": True,
             "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "./guard"}]}],
         }
-        hooks.write_text(json.dumps({"researcher-guard": guard}), encoding="utf-8")
+        hooks.write_text(json.dumps({"researcher-guard": guard, "coglib-adapter": {"enabled": True}}), encoding="utf-8")
         rules = self.project / "GEMINI.md"
-        rules.write_text("# Existing rules\nPreserve these.", encoding="utf-8")
-        self.install_twice("agy", hooks, rules)
-        config = json.loads(hooks.read_bytes())
-        self.assertEqual(config["researcher-guard"], guard)
-        registered = config["coglib-adapter"]
+        anchor = f"<!-- coglib:begin -->\n{ADAPTER_TEXTS['rules_anchor']}\n<!-- coglib:end -->\n"
+        rules.write_text(f"# Existing rules\nPreserve these.\n\n{anchor}", encoding="utf-8")
+        plugin = self.project / ".agent" / "plugins" / "coglib"
+        plugin.mkdir(parents=True)
+        existing_mcp = {"mcpServers": {"coglib": {"command": "/custom/coglib-mcp", "args": ["--workspace", "/w"]}}}
+        (plugin / "mcp_config.json").write_text(json.dumps(existing_mcp), encoding="utf-8")
+        files = [plugin / name for name in ("plugin.json", "mcp_config.json", "hooks.json", "rules/AGENTS.md")]
+        self.install_twice("agy", hooks, rules, *files)
+
+        self.assertEqual(json.loads(hooks.read_bytes()), {"researcher-guard": guard})
+        self.assertEqual(rules.read_text(encoding="utf-8"), "# Existing rules\nPreserve these.\n")
+        self.assertEqual(json.loads((plugin / "plugin.json").read_bytes()),
+                         {"name": "coglib", "version": "2.1.0", "description": "coglib harness adapter for agy."})
+        self.assertEqual(json.loads((plugin / "mcp_config.json").read_bytes()), existing_mcp)
+        self.assertEqual((plugin / "rules" / "AGENTS.md").read_text(encoding="utf-8"), ADAPTER_TEXTS["rules_anchor"] + "\n")
+        registered = json.loads((plugin / "hooks.json").read_bytes())["coglib-adapter"]
         self.assertTrue(registered["enabled"])
         post, = registered["PostToolUse"]
         self.assertEqual(post["matcher"], "bind_library|call_mcp_tool")
@@ -378,11 +394,18 @@ class AdapterInstallTests(IsolatedTestCase):
         invocation, = registered["PreInvocation"]
         self.assert_handler(post_handler, "agy", "post-tool-use")
         self.assert_handler(invocation, "agy", "pre-invocation")
-        self.assert_anchor(rules, "# Existing rules\nPreserve these.")
+
+    def test_agy_plugin_registers_the_mcp_server_when_none_is_configured(self):
+        self.install("agy")
+        mcp = json.loads((self.project / ".agent" / "plugins" / "coglib" / "mcp_config.json").read_bytes())
+        self.assertEqual(mcp, {"mcpServers": {"coglib": {
+            "command": str(ROOT / "coglib" / "bin" / "coglib-mcp"), "args": ["--workspace", str(self.workspace)],
+        }}})
+        self.assertFalse((self.project / "GEMINI.md").exists())
 
 
 class AdapterDaemonTests(DaemonTestCase):
-    def test_claude_hook_fetches_real_brief_after_mcp_bind(self):
+    def test_codex_hook_fetches_the_real_system_section_after_mcp_bind(self):
         self.start()
         mcp = self.mcp(result_channel=None)
         mcp.call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -392,9 +415,27 @@ class AdapterDaemonTests(DaemonTestCase):
         self.assertFalse(binding["isError"], binding)
         library_id, = (row["library_id"] for row in self.admin("list")["libraries"])
         result = subprocess.run(
-            [str(hook("claude-code")), "post-tool-use", "--workspace", str(self.workspace)],
+            [str(hook("codex")), "post-tool-use", "--workspace", str(self.workspace)],
             input=json.dumps({"session_id": "real-session", "tool_name": BIND_TOOL, "tool_response": binding}),
             capture_output=True, text=True, timeout=PROCESS_TIMEOUT,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), context("PostToolUse", self.admin("brief", library_id)["brief"]))
+        self.assertEqual(json.loads(result.stdout),
+                         context("PostToolUse", self.admin("brief", library_id)["system_section"]))
+
+    def test_admin_brief_serves_the_system_section_to_plugins(self):
+        self.start()
+        mcp = self.mcp(result_channel=None)
+        mcp.call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                "clientInfo": {"name": "adapter-test", "version": "1"}})
+        mcp.send("notifications/initialized", notification=True)
+        self.assertFalse(mcp.tool("bind_library", {"name": NAME})["isError"])
+        library_id, = (row["library_id"] for row in self.admin("list")["libraries"])
+        payload = self.admin("brief", library_id)
+        self.assertEqual(payload["system_section"], contract.build_system_section(library_id, NAME))
+        text = subprocess.run(
+            [str(ADMIN), "--workspace", str(self.workspace), "brief", library_id, "--system-section"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PROCESS_TIMEOUT,
+        )
+        self.assertEqual(text.returncode, 0, text.stderr)
+        self.assertEqual(text.stdout, payload["system_section"] + "\n")

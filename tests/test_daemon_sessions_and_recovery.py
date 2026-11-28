@@ -258,6 +258,7 @@ os._exit(0)
         new_request = new.call_tool("bind_library", {"library_id": live_id})
         self.assertEqual(new_request["status"], "pending_approval")
         self.assert_error("BINDING_REQUIRED", new.call_tool, "view_index", {})
+        self.assert_error("BINDING_REQUIRED", new.call_tool, "list_reviews", {})
         self.rpc("admin_approve_request", request_id=new_request["request_id"])
         self.assertEqual(registry.get_library(live_id)["binding_generation"], 3)
         self.assertEqual(new.call_tool("query_entry", {"entry_ip": "A-1"})["belief"], "durable belief")
@@ -386,8 +387,8 @@ class SessionTests(DaemonTestCase):
         args = {"name": "中文 owner", "request_id": "same-id"}
         owner, library_id = self.library(owner, **args)
         self.seed(owner)
-        owner.call_tool("write_entry", {"action": "create", "entry_ip": "A-2", **ENTRY, "belief": "@A-1"})
-        owner.call_tool("write_entry", {"action": "update", "entry_ip": "A-1", "belief": "changed",
+        owner.call_tool("create_entry", {"entry_ip": "A-2", **ENTRY, "belief": "@A-1"})
+        owner.call_tool("update_entry", {"entry_ip": "A-1", "belief": "changed",
                                        "request_id": "same-id"})
         other, other_id = self.library(name="second")
         catalog = owner.call_tool("list_libraries", {"query": "中文"})
@@ -517,16 +518,16 @@ class SessionTests(DaemonTestCase):
         creation = {"name": "handoff", "request_id": "create-once"}
         old, library_id = self.library(**creation)
         self.seed(old)
-        write = {"action": "update", "entry_ip": "A-1", "belief": "saved", "request_id": "write-once"}
-        receipt = old.call_tool("write_entry", write)
+        write = {"entry_ip": "A-1", "belief": "saved", "request_id": "write-once"}
+        receipt = old.call_tool("update_entry", write)
         new = self.client()
         pending = new.call_tool("bind_library", {"library_id": library_id})
         self.rpc("admin_approve_request", request_id=pending["request_id"])
-        for tool, args in (("view_index", {}), ("write_entry", write), ("bind_library", creation)):
+        for tool, args in (("view_index", {}), ("update_entry", write), ("bind_library", creation)):
             with self.subTest(tool=tool):
                 self.assertEqual(self.assert_error("SESSION_REBOUND", old.call_tool, tool, args),
                                  {"library_id": library_id})
-        self.assertEqual(new.call_tool("write_entry", write), receipt)
+        self.assertEqual(new.call_tool("update_entry", write), receipt)
         self.assertEqual(new.call_tool("query_entry", {"entry_ip": "A-1"})["belief"], "saved")
 
     def test_committed_request_with_discarded_stdio_response_replays_once_after_handoff(self):
@@ -534,13 +535,13 @@ class SessionTests(DaemonTestCase):
         original = frontend.tool("bind_library", {"name": "retry"})
         self.assertFalse(original["isError"], original)
         library_id = original["structuredContent"]["library_id"]
-        family = frontend.tool("manage_concept", {"action": "create", "concept_ip": "A", "name": "A", "understanding": "retry"})
+        family = frontend.tool("create_concept", {"concept_ip": "A", "name": "A", "understanding": "retry"})
         self.assertFalse(family["isError"], family)
-        write = {"action": "create", "entry_ip": "A-1", **ENTRY, "belief": "committed", "request_id": "lost-response"}
+        write = {"entry_ip": "A-1", **ENTRY, "belief": "committed", "request_id": "lost-response"}
         path = self.library_path(library_id)
         # Send the request, observe the durable commit out of band, and drop the frontend
         # without reading or using the response to that request.
-        frontend.send("tools/call", {"name": "write_entry", "arguments": write})
+        frontend.send("tools/call", {"name": "create_entry", "arguments": write})
         row, = self.until(lambda: db_rows(path, "SELECT base_receipt_json FROM idempotency_records WHERE request_id = ?",
                                          ("lost-response",)), "write and receipt commit")
         frontend.process.kill()
@@ -550,7 +551,7 @@ class SessionTests(DaemonTestCase):
         new = self.client()
         pending = new.call_tool("bind_library", {"library_id": library_id})
         self.rpc("admin_approve_request", request_id=pending["request_id"])
-        self.assertEqual(new.call_tool("write_entry", write), json.loads(row[0]))
+        self.assertEqual(new.call_tool("create_entry", write), json.loads(row[0]))
         self.assertEqual(engine.admin_inspect(), before)
         self.assertEqual(engine.admin_log(), audit)
         self.assertEqual(engine.admin_entry("A-1")["belief"], "committed")
@@ -563,10 +564,10 @@ class HandoffSerializationTests(IsolatedTestCase):
         self.service = daemon.WorkspaceDaemon(self.registry, self.temp / "unused.sock", Event())
         self.old, self.new = self.session(), self.session()
         self.library_id = self.service.tool(self.old, "bind_library", {})["library_id"]
-        self.service.tool(self.old, "manage_concept", {"action": "create", "concept_ip": "A", "name": "A", "understanding": "topic"})
-        self.service.tool(self.old, "write_entry", {"action": "create", "entry_ip": "A-1", **ENTRY, "belief": "before"})
+        self.service.tool(self.old, "create_concept", {"concept_ip": "A", "name": "A", "understanding": "topic"})
+        self.service.tool(self.old, "create_entry", {"entry_ip": "A-1", **ENTRY, "belief": "before"})
         self.request_id = self.service.tool(self.new, "bind_library", {"library_id": self.library_id})["request_id"]
-        self.write_args = {"action": "update", "entry_ip": "A-1", "belief": "old owner write"}
+        self.write_args = {"entry_ip": "A-1", "belief": "old owner write"}
         self.path = self.registry.library_path(self.library_id)
 
     def session(self):
@@ -581,7 +582,7 @@ class HandoffSerializationTests(IsolatedTestCase):
         return self.service.admin("admin_approve_request", {"request_id": self.request_id})
 
     def write(self):
-        return self.service.tool(self.old, "write_entry", self.write_args)
+        return self.service.tool(self.old, "update_entry", self.write_args)
 
     def test_failed_rename_receipt_write_rolls_back_both_names_and_audits(self):
         with store.transaction(self.path, write=True) as db:

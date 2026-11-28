@@ -1,0 +1,5 @@
+{
+  "name": "coglib",
+  "version": "2.1.0",
+  "description": "Places the bound coglib library's attention brief and contract card in the system prompt."
+}

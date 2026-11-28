@@ -1,6 +1,6 @@
 # coglib — 认知图书馆 MCP（Cognitive Library）
 
-`coglib`（v2.0.0）是为 AI 设计的跨会话**认知图谱** MCP 服务，基于纯 Python 3.12 标准库实现（零第三方运行时依赖）。每个认知库承载一个跨会话连续的认知主体：主体寄存在库中，而不在任何模型或会话中。库由 AI 亲手撰写的**概念（concept）**与**信念条目**构成，提供三层自然认知提取、由分化产生的概念关系、显式 `@IP` 认知更新反向传播与两级跨会话待复核（灰色警戒 / 黑色断链），并配套本地常驻守护进程与 WSL 后台管理 CLI。
+`coglib`（v2.1.0）是为 AI 设计的跨会话**认知图谱** MCP 服务，基于纯 Python 3.12 标准库实现（零第三方运行时依赖）。每个认知库承载一个跨会话连续的认知主体：主体寄存在库中，而不在任何模型或会话中。库由 AI 亲手撰写的**概念（concept）**与**信念条目**构成，提供三层自然认知提取、由分化产生的概念关系、显式 `@IP` 认知更新反向传播与两级跨会话待复核（灰色警戒 / 黑色断链），并配套本地常驻守护进程与 WSL 后台管理 CLI。
 
 产品系统语言（契约、工具描述、报错、AUI 视图、CLI）为英文；AI 填写的内容（概念名、理解、信条等）可用任意语言。
 
@@ -20,7 +20,37 @@
   - 数据保存在工作区隐藏目录 `.coglib/`（`registry.db`、`libraries/<library_id>.db`、`snapshots/`、`runtime.json`），socket 与锁文件放在 Linux 原生运行时目录（`$XDG_RUNTIME_DIR/coglib/` 或 `/tmp/coglib-<uid>/`）。
   - `coglib-admin` 日常查看命令默认纯只读零副作用；人工写/强解绑/回滚/删整库须显式子命令、二次确认（删整库手输完整 `library_id`）及改前自动 SQLite 在线备份。
 - **三层自然认知提取与全库搜索**：概念的名称与整体理解（始终可见）→ 信条与 high/medium/low 置信度（按最近使用顺序统一排全库并自动展开前 15 个概念，每个概念上限 10 条，AI 自选正整数编号）→ 解说与证据链（按条目 IP 深读）。全库 7 字段字面/多词搜索覆盖折叠概念，版本绑定不透明游标分页。
-- **`@IP` 认知更新反向传播**：提交文本严格校验不存在的 `@IP` 与自引用 `@自己`；修改触发**灰色警戒**（可经 `update` 或 `ack_review` 解除），删除（含级联删除概念）触发**黑色断链**（锁定该黑色 IP 暂禁复用直至全库断链清完）；只要存在未解决待复核，每次修改操作回执持续提醒但不拦截。
+- **`@IP` 认知更新反向传播**：提交文本严格校验不存在的 `@IP` 与自引用 `@自己`；修改触发**灰色警戒**（可经 `update_entry` 或 `ack_review` 解除），删除（含级联删除概念）触发**黑色断链**（锁定该黑色 IP 暂禁复用直至全库断链清完）；只要存在未解决待复核，每次修改操作回执持续提醒但不拦截。
+
+## MCP 工具
+
+| 工具 | 必填参数 | 可选参数 |
+| --- | --- | --- |
+| `coglib_guide` | — | — |
+| `list_libraries` | — | `query` |
+| `bind_library` | `library_id`（仅续接时） | `name`（新建）或 `reason`（续接），`request_id` |
+| `rename_library` | `name` | `request_id` |
+| `view_index` | — | `expanded_concepts` |
+| `query_concept` | `concept_ip` | — |
+| `query_entry` | `entry_ip` | — |
+| `search_entries` | `query` | `mode`、`concept_ip`、`entry_ip`、`cursor`、`limit` |
+| `create_entry` | `entry_ip`、`belief`、`confidence`、`explanation`、`evidence_chain` | `request_id` |
+| `update_entry` | `entry_ip`，以及 `belief`、`confidence`、`explanation`、`evidence_chain` 中至少一项 | `request_id` |
+| `delete_entry` | `entry_ip` | `request_id` |
+| `ack_review` | `entry_ip` | `target_ip`、`request_id` |
+| `create_concept` | `concept_ip`、`name`、`understanding` | `request_id` |
+| `update_concept` | `concept_ip`，以及 `name`、`understanding` 中至少一项 | `request_id` |
+| `readdress_concept` | `concept_ip`、`new_concept_ip` | `request_id` |
+| `delete_concept` | `concept_ip` | `cascade`、`request_id` |
+| `move_entry` | `entry_ip`、`target_concept_ip` | `target_entry_number`、`request_id` |
+| `differentiate_concept` | `concept_ip`、`new_concept_ip`、`name`、`understanding`、`entry_ips` | `entry_number_map`、`request_id` |
+| `merge_concept` | `concept_ip`、`target_concept_ip` | `entry_number_map`、`request_id` |
+
+```jsonl
+{"name":"create_concept","arguments":{"concept_ip":"METHOD","name":"方法论","understanding":"用反例检验推断的方法。"}}
+{"name":"create_entry","arguments":{"entry_ip":"METHOD-1","belief":"反例能揭示隐藏假设。","confidence":"high","explanation":"对照不符合预期的样本。","evidence_chain":"见评审记录。"}}
+{"name":"update_entry","arguments":{"entry_ip":"METHOD-1","confidence":"medium"}}
+```
 
 ## 快速开始
 
@@ -81,7 +111,9 @@ coglib-admin stop-daemon
 
 ## Harness adapters
 
-在项目中安装 hooks 和规则说明（可重复执行，保留已有配置）。`--workspace` 须与 coglib MCP 服务使用的工作区相同；请在部署后的仓库位置执行，因为 hook 命令写入的是适配脚本的绝对路径。规则块只在用户要求绑定 coglib 后生效。
+基础功能都在 MCP 服务里，跨宿主通用；需要进入宿主内部的部分（绑定后把系统段送进宿主能触达的最高层、压缩与恢复后重新送达）由各宿主的适配层负责。适配层不自带措辞：系统段（元认知 brief + 契约卡 + 续绑提示）写在 contract.json 的 adapter_texts 中，由 `coglib-admin brief <library_id> --system-section` 统一提供。
+
+在项目中安装（可重复执行，保留已有配置）。`--workspace` 须与 coglib MCP 服务使用的工作区相同；请在部署后的仓库位置执行，因为安装写入的是适配脚本的绝对路径。
 
 ```bash
 ./adapters/claude-code/coglib-hook install --project /path/to/project --workspace /path/to/workspace
@@ -89,7 +121,9 @@ coglib-admin stop-daemon
 ./adapters/agy/coglib-hook install --project /path/to/project --workspace /path/to/workspace
 ```
 
-Codex 安装时会补齐缺失的 coglib MCP 注册。Claude Code 和 Antigravity 使用各自已有的 MCP 配置。
+- Claude Code：把 mod 复制到项目的 `.claude/skills/coglib/`（绑定成功后用 `prompt.compose` 把系统段追加到系统提示末尾），并移除 v2.0 写入 `.claude/settings.json` 的 coglib hooks 与 `CLAUDE.md` 中的规则块。MCP 服务仍使用用户级注册。
+- Codex：在 `.codex/hooks.json` 注册 PostToolUse（绑定后）与 SessionStart（resume/compact）hooks，以 developer 上下文注入系统段；补齐缺失的 coglib MCP 注册；在 `AGENTS.md` 写入条件式锚点。项目须为 Codex 的受信任项目，hooks 须经用户信任。
+- Antigravity：生成工作区插件 `.agent/plugins/coglib/`（plugin.json、mcp_config.json、hooks.json、rules/AGENTS.md），并移除 v2.0 写入 `.agent/hooks.json` 的分组与 `GEMINI.md` 中的规则块。
 
 ## 运行验收测试
 
@@ -101,7 +135,7 @@ python3 -m unittest discover -s tests -v
 
 ```text
 .
-├── adapters/           # Claude Code、Codex 与 Antigravity 的项目级 hooks
+├── adapters/           # Claude Code（mod）、Codex（项目 hooks）与 Antigravity（工作区插件）的适配层
 ├── coglib/             # 纯 Python 3.12 标准库包（含内置 contract.json 与 bin/ 入口）
 ├── docs/               # 工具契约（contract.json）、v1.2.0 基线设计（design.md）与 v2.0.0 设计（design-v2.0-draft.md）
 ├── tests/              # 自动化验收与回归测试

@@ -5,9 +5,11 @@ import json
 from pathlib import Path
 import sqlite3
 import subprocess
+from threading import Event
 
-from coglib import contract, render, store
+from coglib import contract, daemon, render, store
 from coglib.engine import LibraryEngine
+from coglib.registry import Registry
 from tests import ADMIN, CONTRACT, ENTRY, PROCESS_TIMEOUT, ROOT, DaemonTestCase, EngineTestCase, IsolatedTestCase, db_rows
 
 
@@ -38,11 +40,25 @@ class RelatedConceptTests(EngineTestCase):
             understanding=f"understanding of {new_ip}", entry_ips=list(entry_ips), **extra,
         )
 
+    def test_concept_receipt_subject_survives_idempotent_replay(self):
+        args = {"concept_ip": "REPLAY", "name": "Replay", "understanding": "Replay subject",
+                "request_id": "concept-subject-replay"}
+        first = self.engine.mutate("create_concept", args)
+        replay = self.engine.mutate("create_concept", args)
+        self.assertEqual(first, replay)
+        self.assertEqual(first["concept_ip"], "REPLAY")
+        self.assertTrue(render.render_tool_result("create_concept", first).startswith(
+            "create_concept REPLAY done (revision r" + str(first["revision"]) + ")"))
+        self.assertEqual(render.render_tool_result("create_concept", replay),
+                         render.render_tool_result("create_concept", first))
+
     def test_differentiate_links_origin_and_new_concept_without_linking_siblings(self):
         receipt = self.differentiate("CITRUS", "FRUIT-3", "FRUIT-4")
         self.assertEqual(receipt["concepts"], [
-            {"concept_ip": "FRUIT", "name": "Fruit", "related_concepts": [{"concept_ip": "CITRUS", "name": "Citrus"}]},
-            {"concept_ip": "CITRUS", "name": "Citrus", "related_concepts": [{"concept_ip": "FRUIT", "name": "Fruit"}]},
+            {"concept_ip": "FRUIT", "name": "Fruit", "entry_count": 4,
+             "related_concepts": [{"concept_ip": "CITRUS", "name": "Citrus"}]},
+            {"concept_ip": "CITRUS", "name": "Citrus", "entry_count": 2,
+             "related_concepts": [{"concept_ip": "FRUIT", "name": "Fruit"}]},
         ])
         self.assertEqual(receipt["hints"], [CONTRACT["receipt_hints"]["differentiate"].format(
             new_concept_ip="CITRUS", concept_ip="FRUIT")])
@@ -64,7 +80,8 @@ class RelatedConceptTests(EngineTestCase):
         # CITRUS (linked to FRUIT and LEMON) merges into LEMON: the CITRUS-LEMON link would be a self-loop.
         receipt = self.engine.manage_concept("merge", concept_ip="CITRUS", target_concept_ip="LEMON")
         self.assertEqual(receipt["concepts"], [
-            {"concept_ip": "LEMON", "name": "Lemon", "related_concepts": [{"concept_ip": "FRUIT", "name": "Fruit"}]},
+            {"concept_ip": "LEMON", "name": "Lemon", "entry_count": 1,
+             "related_concepts": [{"concept_ip": "FRUIT", "name": "Fruit"}]},
         ])
         self.assertEqual(receipt["hints"], [CONTRACT["receipt_hints"]["merge"].format(
             concept_ip="CITRUS", target_concept_ip="LEMON")])
@@ -92,6 +109,7 @@ class RelatedConceptTests(EngineTestCase):
         self.engine.manage_concept("update", concept_ip="PRODUCE", name="Produce", understanding="All produce.")
         moved = self.engine.manage_concept("move_entry", entry_ip="PRODUCE-1", target_concept_ip="CITRUS")
         self.assertEqual(moved["concepts"], [{"concept_ip": "CITRUS", "name": "Citrus",
+                                              "entry_count": 2,
                                               "related_concepts": [{"concept_ip": "PRODUCE", "name": "Produce"}]}])
         self.assertEqual(related_ips(self.engine.query_concept("PRODUCE")), ["CITRUS"])
 
@@ -100,9 +118,10 @@ class RelatedConceptTests(EngineTestCase):
         link = [{"concept_ip": "CITRUS", "name": "Citrus"}]
         focal = [{"concept_ip": "FRUIT", "name": "Fruit", "related_concepts": link}]
         self.assertEqual(self.engine.query_entry("FRUIT-1")["concepts"], focal)
-        self.assertEqual(self.create("FRUIT-9")["concepts"], focal)
-        self.assertEqual(self.engine.write_entry("update", "FRUIT-9", belief="changed")["concepts"], focal)
-        self.assertEqual(self.engine.write_entry("delete", "FRUIT-9")["concepts"], focal)
+        self.assertEqual(self.create("FRUIT-9")["concepts"], [focal[0] | {"entry_count": 6}])
+        self.assertEqual(self.engine.write_entry("update", "FRUIT-9", belief="changed")["concepts"],
+                         [focal[0] | {"entry_count": 6}])
+        self.assertEqual(self.engine.write_entry("delete", "FRUIT-9")["concepts"], [focal[0] | {"entry_count": 5}])
         self.engine.write_entry("update", "FRUIT-1", explanation="@CITRUS-3")
         self.engine.write_entry("update", "CITRUS-3", belief="revised upstream")
         self.assertNotIn("concepts", self.engine.write_entry("ack_review", "FRUIT-1"))
@@ -126,7 +145,9 @@ class RelatedConceptTests(EngineTestCase):
         before = self.persisted_state()
         noop = self.engine.manage_concept("update", concept_ip="APPLE", name="苹果 🍎", understanding="Apples.")
         self.assertEqual(self.persisted_state(), before)
-        self.assertEqual(noop["concepts"], [{"concept_ip": "APPLE", "name": "苹果 🍎", "related_concepts": []}])
+        self.assertEqual(noop["concepts"], [
+            {"concept_ip": "APPLE", "name": "苹果 🍎", "entry_count": 0, "related_concepts": []},
+        ])
 
     def test_failed_differentiate_leaves_no_link(self):
         self.concept("OTHER")
@@ -138,6 +159,21 @@ class RelatedConceptTests(EngineTestCase):
 
 
 class MigrationTests(IsolatedTestCase):
+    def test_startup_opens_v2_0_library_without_changes_or_backups(self):
+        registry = Registry(self.workspace)
+        library_id = registry.create_library("owner")["library_id"]
+        path = registry.library_path(library_id)
+        engine = LibraryEngine(path, library_id)
+        engine.mutate("create_concept", {"concept_ip": "A", "name": "Alpha", "understanding": "Topic"})
+        engine.mutate("create_entry", {"entry_ip": "A-1", **ENTRY})
+        self.assertEqual(store.library_schema_version(path), "2.0.0")
+        before = path.read_bytes()
+        Registry(self.workspace).reconcile_on_startup()
+        self.assertEqual(engine.view_index()["concepts"][0]["entries"][0]["belief"], ENTRY["belief"])
+        self.assertEqual(store.library_schema_version(path), "2.0.0")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(list(registry.snapshots_dir.iterdir()), [])
+
     def build_v1_library(self, version="1.0.1"):
         path = self.workspace / "L-OLD.db"
         store.init_library_db(path, "L-OLD", "旧主体")
@@ -177,6 +213,44 @@ class MigrationTests(IsolatedTestCase):
         self.assertFalse((self.workspace / "backup.db").exists())
 
 
+class SplitDispatchTests(IsolatedTestCase):
+    def test_daemon_dispatches_each_split_tool_and_keys_idempotency_by_tool(self):
+        registry = Registry(self.workspace)
+        owner = "S-owner"
+        library_id = registry.create_library(owner)["library_id"]
+        service = daemon.WorkspaceDaemon(registry, self.temp / "unused.sock", Event())
+        calls = [
+            ("create_concept", {"concept_ip": "A", "name": "Alpha", "understanding": "Topic"}),
+            ("update_concept", {"concept_ip": "A", "understanding": "Updated"}),
+            ("create_entry", {"entry_ip": "A-1", **ENTRY, "request_id": "first"}),
+            ("create_entry", {"entry_ip": "A-2", **ENTRY, "explanation": "@A-1"}),
+            ("update_entry", {"entry_ip": "A-1", "belief": "Revised"}),
+            ("ack_review", {"entry_ip": "A-2", "target_ip": "A-1"}),
+            ("differentiate_concept", {"concept_ip": "A", "new_concept_ip": "B", "name": "Beta",
+                                       "understanding": "Part", "entry_ips": ["A-2"]}),
+            ("move_entry", {"entry_ip": "B-2", "target_concept_ip": "A"}),
+            ("readdress_concept", {"concept_ip": "A", "new_concept_ip": "C"}),
+            ("merge_concept", {"concept_ip": "B", "target_concept_ip": "C"}),
+            ("delete_entry", {"entry_ip": "C-2"}),
+            ("delete_concept", {"concept_ip": "C", "cascade": True}),
+        ]
+        for name, args in calls:
+            receipt = service.tool(owner, name, args)
+            self.assertTrue(render.render_tool_result(name, receipt).startswith(f"{name} "))
+            if args.get("request_id") == "first":
+                self.assertEqual(service.tool(owner, name, args), receipt)
+                self.assert_error("IDEMPOTENCY_CONFLICT", service.tool, owner, "update_entry",
+                                  {"entry_ip": "A-1", "belief": "Other", "request_id": "first"})
+        self.assertEqual(service.tool(owner, "view_index", {})["concepts"], [])
+        self.assertEqual(db_rows(registry.library_path(library_id), "SELECT tool FROM audit_log ORDER BY seq"),
+                         [(name,) for name, _ in calls])
+        self.assertEqual(db_rows(registry.library_path(library_id), "SELECT tool FROM idempotency_records"),
+                         [("create_entry",)])
+        for old in ("write_entry", "manage_concept"):
+            self.assertEqual(self.assert_error("INVALID_ARGUMENT", service.tool, owner, old, {}),
+                             {"field": "tool", "reason": "unknown tool"})
+
+
 class DaemonMigrationAndChannelTests(DaemonTestCase):
     def test_daemon_startup_migrates_live_v1_libraries_after_a_snapshot(self):
         owner, library_id = self.library(name="知衡")
@@ -202,10 +276,10 @@ class DaemonMigrationAndChannelTests(DaemonTestCase):
         self.assertFalse(result["isError"])
         text = result["content"][0]["text"]
         self.assertTrue(text.startswith("Bound to library L-"))
-        frontend.tool("manage_concept", {"action": "create", "concept_ip": "A", "name": "Alpha", "understanding": "U"})
+        frontend.tool("create_concept", {"concept_ip": "A", "name": "Alpha", "understanding": "U"})
         index = frontend.tool("view_index", {})["content"][0]["text"]
         self.assertIn('<coglib:beliefs view="index" library="知衡"', index)
-        self.assertIn("## A — Alpha (0 entries)", index)
+        self.assertIn("## A — Alpha (0/10 entries)", index)
         error = frontend.tool("query_concept", {"concept_ip": "MISSING"})
         self.assertEqual(set(error), {"content", "isError"})
         self.assertTrue(error["isError"])

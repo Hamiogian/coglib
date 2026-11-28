@@ -24,7 +24,7 @@ from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from . import contract, errors, store
-from .engine import LibraryEngine
+from .engine import WRITE_ACTIONS, LibraryEngine
 from .registry import Registry
 
 _LOG = logging.getLogger(__name__)
@@ -448,8 +448,8 @@ class WorkspaceDaemon:
             # Ownership changes also require this gate, so the check holds through commit.
             if name == "rename_library":
                 return self.registry.rename_library(library_id, **args, actor=session_id)
-            if name in ("write_entry", "manage_concept"):
-                return getattr(self._engine(library_id), name)(**args, actor=session_id)
+            if name in WRITE_ACTIONS:
+                return self._engine(library_id).mutate(name, args, actor=session_id)
             return getattr(self._engine(library_id), name)(**args)
 
     def _decide(self, request_id: str, approve: bool) -> dict:
@@ -515,12 +515,14 @@ class WorkspaceDaemon:
                 return {"library_id": library_id, "snapshot_path": str(self._snapshot(library_id, **params))}
 
             if method == "admin_write":
-                contract.validate_tool_args("write_entry", params)
-                if params["action"] not in ("create", "update", "delete"):
+                action = params.pop("action", None)
+                if action not in ("create", "update", "delete"):
                     raise contract.error(errors.INVALID_ARGUMENT, field="action")
+                tool = f"{action}_entry"
+                contract.validate_tool_args(tool, params)
             backup = self._snapshot(library_id, operation=f"pre-{method.removeprefix('admin_').replace('_', '-')}")
             if method == "admin_write":
-                result = engine.write_entry(**params, actor="admin")
+                result = engine.mutate(tool, params, actor="admin")
             elif method == "admin_restore":
                 result = store.restore_library_db(engine.db_path, Path(params["snapshot_path"]))
             else:
@@ -551,7 +553,11 @@ class WorkspaceDaemon:
         if method == "admin_brief":
             library = self.registry.get_library(**params)
             brief = contract.build_attention_brief(library["library_id"], library["library_name"])
-            return {"library_id": library["library_id"], "library_name": library["library_name"], "brief": brief}
+            section = contract.build_system_section(library["library_id"], library["library_name"])
+            return {
+                "library_id": library["library_id"], "library_name": library["library_name"],
+                "brief": brief, "system_section": section,
+            }
         if method in _ADMIN_READS or method in _ADMIN_WRITES or method in ("admin_snapshot", "admin_log", "admin_rename"):
             return self._admin_library(method, **params)
         if method == "admin_stop_daemon":

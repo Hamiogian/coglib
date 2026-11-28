@@ -6,38 +6,66 @@ import sqlite3
 from threading import Event
 from unittest.mock import patch
 
-from coglib import engine as engine_module, store
+from coglib import engine as engine_module, render, store
 from coglib.engine import LibraryEngine
 from tests import CONTRACT, EngineTestCase, TIMEOUT
 
 
 class EntryAndIndexTests(EngineTestCase):
+    def test_list_reviews_reuses_global_query_without_touching_revision_or_usage(self):
+        self.concept("A")
+        self.concept("B")
+        self.assertEqual(self.engine.list_reviews(), {"pending_reviews": []})
+        self.create("A-1")
+        self.create("B-1", explanation="@A-1")
+        self.engine.write_entry("update", "A-1", confidence="low")
+        before = self.state()
+        reviews = self.engine.view_index()["pending_reviews"]
+        self.assertEqual(self.engine.list_reviews(), {"pending_reviews": reviews})
+        self.assertEqual(self.state(), before)
+
     def test_capacity_chosen_numbers_and_write_receipt(self):
-        self.engine.manage_concept(**next(
+        self.engine.mutate("create_concept", next(
             example["arguments"] for example in CONTRACT["example_tool_calls"]
-            if example["name"] == "manage_concept" and example["arguments"]["action"] == "create"
+            if example["name"] == "create_concept"
         ))
         args = next(example["arguments"] for example in CONTRACT["example_tool_calls"]
-                    if example["name"] == "write_entry" and example["arguments"]["action"] == "create")
-        receipt = self.engine.write_entry(**args)
-        expected = CONTRACT["example_write_result"] | {"revision": 2}
+                    if example["name"] == "create_entry")
+        receipt = self.engine.mutate("create_entry", args)
+        example_result = CONTRACT["example_write_result"]
+        expected = example_result | {"revision": 2, "concepts": [example_result["concepts"][0] | {"entry_count": 1}]}
         self.assertEqual(receipt, expected)
+        self.assertIn("concept FRUIT — Fruit (1/10 entries)", render.render_tool_result("create_entry", receipt))
         details = self.assert_error("ADDRESS_OCCUPIED", self.create, "FRUIT-1")
-        self.assertEqual(details, {"entry_ip": "FRUIT-1"})
+        self.assertEqual(details, {"entry_ip": "FRUIT-1", "next_free_entry_ip": "FRUIT-2"})
         for invalid in ("FRUIT-0", "FRUIT-1000000000"):
             self.assert_error("INVALID_ARGUMENT", self.create, invalid)
         numbers = [1, 2, 7, 10, 51, 243, 900, 3000, 70000, 999999999]
         for number in reversed(numbers[1:]):
-            self.create(f"FRUIT-{number}")
+            receipt = self.create(f"FRUIT-{number}")
+        self.assertIn("concept FRUIT — Fruit (10/10 entries, full)", render.render_tool_result("create_entry", receipt))
+        self.assertIn("## FRUIT — Fruit (10/10 entries, full)", render.render_tool_result("view_index", self.engine.view_index()))
         before = self.persisted_state()
-        self.assertEqual(self.assert_error("CONCEPT_FULL", self.create, "FRUIT-3"), {"concept_ip": "FRUIT"})
+        self.assertEqual(self.assert_error("CONCEPT_FULL", self.create, "FRUIT-3"),
+                         {"concept_ip": "FRUIT", "entry_count": 10})
         self.assertEqual(self.persisted_state(), before)
         family = self.engine.query_concept("FRUIT")
+        self.assertIn("## FRUIT — Fruit (10/10 entries, full)", render.render_tool_result("query_concept", family))
         self.assertEqual(family["entry_count"], 10)
         self.assertEqual([row["entry_ip"] for row in family["entries"]], [f"FRUIT-{n}" for n in numbers])
         self.engine.write_entry("delete", "FRUIT-7")
         self.create("FRUIT-3")
         self.assertEqual(self.engine.query_concept("FRUIT")["entry_count"], 10)
+
+    def test_occupied_address_suggests_the_smallest_available_number_skipping_black_locks(self):
+        self.concept("A")
+        self.create("A-1")
+        self.create("A-2")
+        self.create("A-4", explanation="@A-2")
+        self.engine.mutate("delete_entry", {"entry_ip": "A-2"})
+        details = self.assert_error("ADDRESS_OCCUPIED", self.create, "A-4")
+        self.assertEqual(details, {"entry_ip": "A-4", "next_free_entry_ip": "A-3"})
+        self.create(details["next_free_entry_ip"])
 
     def test_nonblank_exact_code_point_limits_and_confidence(self):
         self.concept("A")
