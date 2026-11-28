@@ -32,6 +32,37 @@ _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 _JSON_TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool}
 
 
+_TOP_LEVEL_COMBINATORS = ("oneOf", "anyOf", "allOf")
+
+
+def wire_input_schema(schema: dict) -> dict:
+    """Schema advertised via tools/list.
+
+    Some MCP clients (e.g. Claude Code / the Anthropic API) reject tools whose
+    inputSchema has oneOf/anyOf/allOf at the top level and silently drop them.
+    We advertise a flattened object schema instead; the strict contract schema
+    (with its branches) is still enforced server-side by validate_tool_args.
+    """
+    branches = [branch for key in _TOP_LEVEL_COMBINATORS for branch in schema.get(key, ())]
+    if not branches:
+        return schema
+    flat = {key: value for key, value in schema.items() if key not in _TOP_LEVEL_COMBINATORS}
+    properties = dict(flat.get("properties", {}))
+    for branch in branches:
+        for name, prop in branch.get("properties", {}).items():
+            if prop and name not in properties:
+                properties[name] = prop
+    flat["properties"] = properties
+    if "required" not in flat:
+        common = None
+        for branch in branches:
+            names = set(branch.get("required", ()))
+            common = names if common is None else common & names
+        flat["required"] = sorted(common or ())
+    flat.setdefault("additionalProperties", False)
+    return flat
+
+
 def build_guide_payload() -> dict:
     return {
         "server_name": SERVER_NAME,

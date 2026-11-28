@@ -61,12 +61,16 @@ class MCPEndToEndTests(DaemonTestCase):
                          readonly)
         expected = {
             tool["name"]: {
-                **{key: tool[key] for key in ("name", "description", "inputSchema")},
+                **{key: tool[key] for key in ("name", "description")},
+                "inputSchema": contract.wire_input_schema(tool["inputSchema"]),
                 **({"annotations": {"readOnlyHint": True}} if tool["name"] in readonly else {}),
             }
             for tool in CONTRACT["tools"]
         }
         self.assertEqual({tool["name"]: tool for tool in tools}, expected)
+        for tool in tools:
+            self.assertEqual(tool["inputSchema"]["type"], "object")
+            self.assertFalse({"oneOf", "anyOf", "allOf"} & tool["inputSchema"].keys(), tool["name"])
         self.assertEqual(self.assert_tool(frontend, "coglib_guide", {}), contract.build_guide_payload())
         invalid_params = contract.error("INVALID_ARGUMENT", field="params").to_payload()
         self.assertEqual(frontend.call("tools/call", []), {

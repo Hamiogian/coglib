@@ -139,7 +139,7 @@ class _Frontend:
         elif method == "tools/list":
             result = {"tools": [
                 {
-                    "name": tool["name"], "description": tool["description"], "inputSchema": tool["inputSchema"],
+                    "name": tool["name"], "description": tool["description"], "inputSchema": contract.wire_input_schema(tool["inputSchema"]),
                     **({"annotations": {"readOnlyHint": True}}
                        if tool["name"] in contract.STRICTLY_READONLY_TOOLS else {}),
                 }
