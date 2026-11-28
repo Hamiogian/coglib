@@ -38,6 +38,9 @@ def _parser() -> argparse.ArgumentParser:
     requests.add_argument("--request-id")
     requests.add_argument("--decision", choices=("yes", "no"))
     commands.add_parser("stop-daemon", help="Drain and stop the running workspace daemon.")
+    commands.add_parser(
+        "standing-section", help="Print the standing section that harness plugins place before any library is bound.",
+    )
 
     for name, help_text in (
         ("inspect", "Show library metadata, index, and pending reviews."),
@@ -154,6 +157,8 @@ def _run(args, workspace: Path):
         return workspace_status(workspace)
     if command == "stop-daemon":
         return stop_daemon(workspace)
+    if command == "standing-section":
+        return {"standing_section": contract.build_standing_section()}
     if command == "requests" and (args.request_id is None) != (args.decision is None):
         raise contract.error(errors.INVALID_ARGUMENT, reason="supply --request-id and --decision together")
     if command == "rename":
@@ -219,8 +224,8 @@ def _print_result(command: str, result, *, system_section: bool = False) -> None
                   file=sys.stderr)
     elif command == "stop-daemon":
         print("Daemon stopped." if result["status"] == "stopped" else "Daemon is already stopped.")
-    elif command == "brief":
-        text = result["system_section"] if system_section else result["brief"]
+    elif command in ("brief", "standing-section"):
+        text = result["system_section"] if system_section else result[command.replace("-", "_")]
         print("\n".join(_sanitize_terminal_text(line) for line in text.split("\n")))
     else:
         pprint(result, sort_dicts=False)

@@ -141,10 +141,18 @@ class ContractTests(IsolatedTestCase):
 
     def test_system_section_joins_brief_contract_card_and_renewal(self):
         texts = CONTRACT["adapter_texts"]
+        identity = CONTRACT["attention_brief"].split("\n\n", 1)[0]
+        old_brief = identity + "\n\n" + contract.ATTENTION_USAGE
+        for library_id, name in (("L-1", "知衡"), ("L-2", "x {attention_usage} {renew} {contract_card}"),
+                                 ("L-{attention_usage}", None)):
+            with self.subTest(library_id=library_id, name=name):
+                label = name or library_id
+                brief = old_brief.replace("{library_name}", label).replace("{library_id}", library_id)
+                renew = texts["renew"].replace("{library_id}", library_id)
+                self.assertEqual(contract.build_attention_brief(library_id, name), brief)
+                self.assertEqual(contract.build_system_section(library_id, name),
+                                 f"# coglib: {label}\n\n{brief}\n\n{texts['contract_card']}\n\n{renew}")
         section = contract.build_system_section("L-1", "知衡")
-        brief = contract.build_attention_brief("L-1", "知衡")
-        renew = texts["renew"].replace("{library_id}", "L-1")
-        self.assertEqual(section, f"# coglib: 知衡\n\n{brief}\n\n{texts['contract_card']}\n\n{renew}")
         self.assertIn("call bind_library with library_id L-1", section)
         self.assertNotIn("{", section)
         # The plugins' delivery budget: Codex injects about 2,500 tokens per hook message by default.
@@ -152,11 +160,16 @@ class ContractTests(IsolatedTestCase):
         for rule in ("uppercase letters A-Z only", "at most 10 live entries", "n/10", "belief 1000",
                      "explanation 6000", "evidence_chain 4000", "understanding 500", "ack_review"):
             self.assertIn(rule, texts["contract_card"])
-        # A library name is filled in last-mile and never expands into other template parts.
-        braced = contract.build_system_section("L-2", "x {renew} {contract_card}")
-        self.assertTrue(braced.startswith("# coglib: x {renew} {contract_card}\n\nx {renew} {contract_card} (L-2) is"))
-        self.assertEqual(braced.count("Contract card ("), 1)
         self.assertTrue(contract.build_system_section("L-3", None).startswith("# coglib: L-3\n\nL-3 (L-3) is"))
+
+    def test_standing_section(self):
+        texts = contract.ADAPTER_TEXTS
+        section = contract.build_standing_section()
+        self.assertEqual(section, "\n\n".join(("# coglib", texts["standing_identity"], contract.ATTENTION_USAGE,
+                                              texts["contract_card"], texts["standing_renew"])))
+        self.assertTrue(section.startswith("# coglib\n\nThis applies only after"))
+        self.assertNotIn("{", section)
+        self.assertIn(texts["contract_card"], section)
 
     def test_product_text_is_english(self):
         cjk = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")

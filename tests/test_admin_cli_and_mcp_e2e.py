@@ -233,6 +233,17 @@ class AdminCLITests(DaemonTestCase):
             self.assertEqual(payload["code"], code, payload)
         return payload, err.decode("utf-8")
 
+    def test_standing_section_does_not_start_daemon(self):
+        expected = {"standing_section": contract.build_standing_section()}
+        self.assertEqual(self.admin("standing-section"), expected)
+        output = subprocess.check_output([str(ADMIN), "--workspace", str(self.workspace), "--json", "standing-section"],
+                                         timeout=PROCESS_TIMEOUT)
+        self.assertEqual(json.loads(output), expected)
+        self.assertFalse(self.admin("status")["running"])
+        self.assertFalse(self.socket_path.exists())
+        self.assertFalse(self.admin_socket_path.exists())
+        self.assertFalse(self.registry_path.exists())
+
     def test_status_list_inspect_entry_search_log_and_snapshot_have_zero_live_side_effects(self):
         offline = self.admin("status")
         self.assertFalse(offline["running"])

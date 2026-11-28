@@ -31,6 +31,7 @@ PENDING_APPROVAL_MESSAGE = _CONTRACT["rebind_pending_example"]["message"]
 DUPLICATE_NAME_WARNING = _CONTRACT["duplicate_name_warning"]
 RECEIPT_HINTS = _CONTRACT["receipt_hints"]
 ATTENTION_BRIEF = _CONTRACT["attention_brief"]
+ATTENTION_USAGE = _CONTRACT["attention_usage"]
 ADAPTER_TEXTS = _CONTRACT["adapter_texts"]
 _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in _CONTRACT["tools"]}
 _JSON_TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool}
@@ -84,7 +85,10 @@ TOOLS = [
 def build_attention_brief(library_id: str, library_name: str | None) -> str:
     """Fill the single-source attention brief that harness adapters inject."""
     name = library_name if library_name else library_id
-    return ATTENTION_BRIEF.replace("{library_name}", name).replace("{library_id}", library_id)
+    return ATTENTION_USAGE.join(
+        part.replace("{library_name}", name).replace("{library_id}", library_id)
+        for part in ATTENTION_BRIEF.split("{attention_usage}")
+    )
 
 
 def build_system_section(library_id: str, library_name: str | None) -> str:
@@ -99,6 +103,10 @@ def build_system_section(library_id: str, library_name: str | None) -> str:
     # Fill identity only in the template's own text, so a name containing braces cannot inject other parts.
     fill = lambda text: text.replace("{library_name}", name).replace("{library_id}", library_id)
     return fill(head) + "".join(parts[piece] if piece in parts else fill(piece) for piece in rest)
+
+
+def build_standing_section() -> str:
+    return ADAPTER_TEXTS["standing_section"].format(attention_usage=ATTENTION_USAGE, **ADAPTER_TEXTS)
 
 
 def build_guide_payload() -> dict:
