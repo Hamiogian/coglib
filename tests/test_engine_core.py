@@ -25,19 +25,17 @@ class EntryAndIndexTests(EngineTestCase):
         self.assertEqual(self.state(), before)
 
     def test_capacity_chosen_numbers_and_write_receipt(self):
-        self.engine.mutate("create_concept", next(
-            example["arguments"] for example in CONTRACT["example_tool_calls"]
-            if example["name"] == "create_concept"
-        ))
+        concept = next(example["arguments"] for example in CONTRACT["example_tool_calls"]
+                       if example["name"] == "create_concept")
+        self.engine.mutate("create_concept", concept)
         args = next(example["arguments"] for example in CONTRACT["example_tool_calls"]
                     if example["name"] == "create_entry")
         receipt = self.engine.mutate("create_entry", args)
         example_result = CONTRACT["example_write_result"]
         expected = example_result | {"revision": 2, "concepts": [example_result["concepts"][0] | {"entry_count": 1}]}
         self.assertEqual(receipt, expected)
-        labels = CONTRACT["render_texts"]
-        self.assertIn(f"concept FRUIT — Fruit ({labels['belief_count_one']})",
-                      render.render_tool_result("create_entry", receipt))
+        label = f"{concept['concept_ip']} — {concept['name']}"
+        self.assertIn(f"concept {label}", render.render_tool_result("create_entry", receipt).splitlines())
         details = self.assert_error("ADDRESS_OCCUPIED", self.create, "FRUIT-1")
         self.assertEqual(details, {"entry_ip": "FRUIT-1", "next_free_entry_ip": "FRUIT-2"})
         for invalid in ("FRUIT-0", "FRUIT-1000000000"):
@@ -45,17 +43,22 @@ class EntryAndIndexTests(EngineTestCase):
         numbers = [1, 2, 7, 10, 51, 243, 900, 3000, 70000, 999999999]
         for number in reversed(numbers[1:]):
             receipt = self.create(f"FRUIT-{number}")
-        label = labels["belief_count"].format(count=len(numbers))
-        self.assertIn(f"concept FRUIT — Fruit ({label})", render.render_tool_result("create_entry", receipt))
-        self.assertNotIn("belief_count_most", labels)
-        self.assertIn(f"## FRUIT — Fruit ({label})", render.render_tool_result("view_index", self.engine.view_index()))
-        self.assertIn(f"- FRUIT — Fruit ({label}):", render.render_tool_result("view_index", self.engine.view_index([])))
+        self.assertNotIn("belief_count_most", CONTRACT["render_texts"])
         before = self.persisted_state()
         self.assertEqual(self.assert_error("CONCEPT_FULL", self.create, "FRUIT-3"),
                          {"concept_ip": "FRUIT", "entry_count": 10})
         self.assertEqual(self.persisted_state(), before)
         family = self.engine.query_concept("FRUIT")
-        self.assertIn(f"## FRUIT — Fruit ({label})", render.render_tool_result("query_concept", family))
+        for tool, payload, expected_line in (
+            ("create_entry", receipt, f"concept {label}"),
+            ("view_index", self.engine.view_index(), f"## {label}"),
+            ("view_index", self.engine.view_index([]), f"- {label}: {concept['understanding']}"),
+            ("query_concept", family, f"## {label}"),
+        ):
+            with self.subTest(tool=tool, line=expected_line):
+                text = render.render_tool_result(tool, payload)
+                self.assertIn(expected_line, text.splitlines())
+                self.assertNotRegex(text, r"\(\d+ beliefs?\)")
         self.assertEqual(family["entry_count"], 10)
         self.assertEqual([row["entry_ip"] for row in family["entries"]], [f"FRUIT-{n}" for n in numbers])
         self.engine.write_entry("delete", "FRUIT-7")

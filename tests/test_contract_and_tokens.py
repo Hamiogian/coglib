@@ -84,7 +84,9 @@ class ContractTests(IsolatedTestCase):
         for code, message in contract.ERROR_CODES.items():
             with self.subTest(code=code):
                 self.assertTrue(message.strip())
-                self.assertEqual(contract.error(code).to_payload(), {"code": code, "message": message, "details": {}})
+                details = {"concept_ip": "DESTINATION"} if code == "CONCEPT_FULL" else {}
+                payload = contract.error(code, **details).to_payload()
+                self.assertEqual(payload, {"code": code, "message": message.format(**details), "details": details})
 
     def test_packaged_contract_and_version_agree_with_repository_specs(self):
         self.assertEqual((ROOT / "coglib" / "contract.json").read_bytes(),
@@ -125,6 +127,21 @@ class ContractTests(IsolatedTestCase):
                 response = frontend.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}})
                 self.assertTrue(response["result"]["isError"])
                 self.assertEqual(response["result"]["structuredContent"], contract.error("INVALID_ARGUMENT", **details).to_payload())
+
+    def test_capacity_guidance_is_reserved_for_the_wall_and_guide(self):
+        frontend = _Frontend(self.workspace)
+        response = frontend.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        descriptions = {tool["name"]: tool["description"] for tool in response["result"]["tools"]}
+        descriptions.update(contract_card=contract.ADAPTER_TEXTS["contract_card"],
+                            attention_usage=contract.ATTENTION_USAGE)
+        capacity = CONTRACT["confirmed_requirements"]["capacity_per_concept"]
+        for surface, text in descriptions.items():
+            with self.subTest(surface=surface):
+                self.assertNotRegex(text, rf"(?i)\b(?:{capacity} beliefs|at most {capacity}|ten beliefs)\b")
+
+        guide = frontend.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                 "params": {"name": "coglib_guide", "arguments": {}}})
+        self.assertIn(f"at most {capacity} live entries", guide["result"]["content"][0]["text"])
 
     def test_initialization_guide_and_brief_carry_the_v2_guidance(self):
         instructions = CONTRACT["initialize_instructions"]

@@ -141,18 +141,18 @@ class RenderTests(unittest.TestCase):
 
             {{boards}}
 
-            ## A — 方法论 ({RENDER_TEXTS["belief_count"].format(count=2)})
+            ## A — 方法论
             understanding: 方法
             related: B (样本), Z (Other)
             - A-1 [high] [pending review]: 记录反例
             - A-2 [low]: 补充样本
 
-            ## Z — Other ({RENDER_TEXTS["belief_count"].format(count=0)})
+            ## Z — Other
             understanding: 其他
             {RENDER_TEXTS["no_beliefs"]}
 
             ## Folded concepts (read with query_concept or search_entries)
-            - B — 样本 ({RENDER_TEXTS["belief_count_one"]}): 样本库
+            - B — 样本: 样本库
             </coglib:beliefs>""").format(alert=BLACK_ALERT, boards=EMPTY_BOARD_TEXT)
         self.assert_render("view_index", payload, expected)
 
@@ -204,9 +204,9 @@ class RenderTests(unittest.TestCase):
                          "has_pending_reviews": False}],
             "pending_reviews": [GREY],
         }
-        self.assert_render("query_concept", concept, dedent(f"""\
+        self.assert_render("query_concept", concept, dedent("""\
             <coglib:beliefs view="concept" concept="A">
-            ## A — Method ({RENDER_TEXTS["belief_count_one"]})
+            ## A — Method
             understanding: How I test claims.
             related: B (样本)
             - A-1 [medium]: Look for counterexamples.
@@ -217,7 +217,7 @@ class RenderTests(unittest.TestCase):
         empty = concept | {"entry_count": 0, "entries": [], "related_concepts": [], "pending_reviews": []}
         self.assert_render("query_concept", empty, dedent(f"""\
             <coglib:beliefs view="concept" concept="A">
-            ## A — Method ({RENDER_TEXTS["belief_count"].format(count=0)})
+            ## A — Method
             understanding: How I test claims.
             {RENDER_TEXTS["no_beliefs"]}
             </coglib:beliefs>"""))
@@ -368,7 +368,7 @@ class RenderTests(unittest.TestCase):
             downstream entries affected:
             - F-1 <- @A-1 (co-deleted)
             kept fields (explanation, evidence_chain): Check them.
-            concept A — Method ({RENDER_TEXTS["belief_count"].format(count=3)})
+            concept A — Method
               related: B (样本)
 
             <coglib:review_alert black="1" grey="1">
@@ -423,7 +423,7 @@ class RenderTests(unittest.TestCase):
         self.assert_render("delete_entry", {
             "entry_ip": "A-1", "status": "delete", "revision": 4, "affected_references": [],
             "concepts": [{"concept_ip": "A", "name": "Method", "entry_count": 0, "related_concepts": []}], "pending_reviews_reminder": [],
-        }, f"delete_entry A-1 done (revision r4)\nconcept A — Method ({RENDER_TEXTS['belief_count'].format(count=0)})")
+        }, "delete_entry A-1 done (revision r4)\nconcept A — Method")
 
     def test_move_entry_receipt(self):
         receipt = deepcopy(contract._CONTRACT["auto_rewrite_notice_example"]) | {
@@ -436,33 +436,39 @@ class RenderTests(unittest.TestCase):
             references rewritten in other entries:
             - SUMMARY-2 (explanation): @FRUIT-1 -> @VALIDATION-3 (×1)
             {receipt["auto_rewrite_notice"]}
-            concept VALIDATION — Validation ({RENDER_TEXTS["belief_count"].format(count=10)})
-            {RENDER_TEXTS["still_one_thing"].format(concept_ip="VALIDATION", count=10)}"""))
+            concept VALIDATION — Validation
+            {RENDER_TEXTS["still_one_thing"].format(concept_ip="VALIDATION")}"""))
 
     def test_receiving_concept_prompt_threshold_and_review_order(self):
         move = {"from": "B-1", "to": "A-1"}
         merge = [move, {"from": "B-2", "to": "A-2"}]
-        for count in (7, 8, 10):
-            prompt = RENDER_TEXTS["still_one_thing"].format(concept_ip="A", count=count)
+        threshold = RENDER_TEXTS["still_one_thing_from"]
+        capacity = CONTRACT["confirmed_requirements"]["capacity_per_concept"]
+        prompt = RENDER_TEXTS["still_one_thing"].format(concept_ip="A")
+        self.assertNotRegex(prompt, r"\d")
+        source = {"concept_ip": "B", "name": "样本", "entry_count": threshold}
+        for count in range(threshold - 1, capacity + 1):
             concept = {"concept_ip": "A", "name": "Method", "entry_count": count, "related_concepts": RELATED[:1]}
             receipt = {"revision": 5, "concepts": [concept], "pending_reviews_reminder": [BLACK]}
             for tool, subject in (
                 ("create_entry", {"entry_ip": "A-1"}),
-                ("move_entry", {"entry_ip": "B-1", "address_mappings": [move]}),
+                ("move_entry", {"entry_ip": "B-1", "address_mappings": [move], "concepts": [source, concept]}),
                 ("merge_concept", {"concept_ip": "B", "address_mappings": merge}),
             ):
                 with self.subTest(tool=tool, count=count):
                     text = render_tool_result(tool, receipt | subject)
-                    if count == 7:
+                    self.assertNotRegex(text, r"\(\d+ beliefs?\)")
+                    self.assertNotIn(RENDER_TEXTS["still_one_thing"].format(concept_ip="B"), text)
+                    if count < threshold:
                         self.assertNotIn(prompt, text)
                     else:
                         self.assertEqual(text.splitlines().count(prompt), 1)
                         self.assertTrue(text.endswith(f"  related: B (样本)\n{prompt}\n\n{BLACK_ALERT}"))
 
     def test_other_writes_and_relocations_without_incoming_entries_omit_prompt(self):
-        concept = {"concept_ip": "A", "name": "Method", "entry_count": 8}
+        concept = {"concept_ip": "A", "name": "Method", "entry_count": RENDER_TEXTS["still_one_thing_from"]}
         receipt = {"revision": 5, "concepts": [concept]}
-        prompt = RENDER_TEXTS["still_one_thing"].format(concept_ip="A", count=8)
+        prompt = RENDER_TEXTS["still_one_thing"].format(concept_ip="A")
         for tool, subject in (
             ("update_entry", {"entry_ip": "A-1"}),
             ("delete_entry", {"entry_ip": "A-1"}),
@@ -473,7 +479,9 @@ class RenderTests(unittest.TestCase):
             ("merge_concept", {"concept_ip": "B", "address_mappings": []}),
         ):
             with self.subTest(tool=tool, subject=subject):
-                self.assertNotIn(prompt, render_tool_result(tool, receipt | subject))
+                text = render_tool_result(tool, receipt | subject)
+                self.assertNotIn(prompt, text)
+                self.assertNotRegex(text, r"\(\d+ beliefs?\)")
 
     def test_differentiate_concept_receipt_with_links_and_hints(self):
         receipt = {
@@ -547,7 +555,7 @@ class RenderTests(unittest.TestCase):
     def test_concept_full_error_carries_capacity_and_guidance(self):
         payload = contract.error("CONCEPT_FULL", concept_ip="A", entry_count=10).to_payload()
         self.assert_render("create_entry", payload, dedent(f"""\
-            [error CONCEPT_FULL] {CONTRACT["error_contract"]["codes"]["CONCEPT_FULL"]}
+            [error CONCEPT_FULL] {CONTRACT["error_contract"]["codes"]["CONCEPT_FULL"].format(concept_ip="A")}
             - concept_ip: A
             - entry_count: 10"""), is_error=True)
 

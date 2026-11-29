@@ -219,8 +219,7 @@ class BoardTests(EngineTestCase):
             "\n\n".join((index_heading(1, 0),
                          TEXTS["index_goal_empty"], diary_heading + "\nstart")),
             prefix + line,
-            prefix + "尾\r\n\n" + f"\n\n## A — A ({RENDER_TEXTS['belief_count'].format(count=0)})\n"
-            + "understanding: topic A\n" + RENDER_TEXTS["no_beliefs"],
+            prefix + "尾\r\n\n" + "\n\n## A — A\nunderstanding: topic A\n" + RENDER_TEXTS["no_beliefs"],
         ])
 
     def test_oversized_diary_units_stand_alone_and_absorb_notice_opens_next_part(self):
@@ -252,11 +251,10 @@ class BoardTests(EngineTestCase):
         first = "\n\n".join((heading, TEXTS["index_goal_empty"], diary))
         folded = (
             "## Folded concepts (read with query_concept or search_entries)\n"
-            f"- B — B ({RENDER_TEXTS['belief_count'].format(count=0)}): topic B"
+            "- B — B: topic B"
         )
-        count = RENDER_TEXTS["belief_count"]
         self.assert_index_parts([
-            first, "\n".join((f"## A — A ({count.format(count=3)})", "understanding: topic A", *entry_lines[:2])),
+            first, "\n".join(("## A — A", "understanding: topic A", *entry_lines[:2])),
             TEXTS["index_concept_continued"].format(concept_ip="A", name="A") + "\n" + entry_lines[2] + "\n\n" + folded,
         ], expanded_concepts=["A"])
         self.engine.write_entry("delete", "A-3")
@@ -266,7 +264,7 @@ class BoardTests(EngineTestCase):
         diary = TEXTS["index_diary_heading"] + "\n" + shorter_line
         first = "\n\n".join((heading, TEXTS["index_goal_empty"], diary))
         self.assert_index_parts([
-            first, "\n".join((f"## A — A ({count.format(count=2)})", "understanding: topic A", *entry_lines[:2]))
+            first, "\n".join(("## A — A", "understanding: topic A", *entry_lines[:2]))
             + "\n\n" + folded,
         ], expanded_concepts=["A"])
 
@@ -276,7 +274,7 @@ class BoardTests(EngineTestCase):
             self.concept(ip, topic)
         line = "é" * 3700
         self.write(line)
-        folded = [f"- {ip} — {ip} ({RENDER_TEXTS['belief_count'].format(count=0)}): {topic}" for ip in "EDCBA"]
+        folded = [f"- {ip} — {ip}: {topic}" for ip in "EDCBA"]
         self.assert_index_parts([
             "\n\n".join((index_heading(0, 5),
                          TEXTS["index_goal_empty"],

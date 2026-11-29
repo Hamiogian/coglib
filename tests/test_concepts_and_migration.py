@@ -326,7 +326,7 @@ class DaemonMigrationAndChannelTests(DaemonTestCase):
         frontend.tool("create_concept", {"concept_ip": "A", "name": "Alpha", "understanding": "U"})
         index = frontend.tool("view_index", {})["content"][0]["text"]
         self.assertIn('<coglib:beliefs view="index" library="知衡"', index)
-        self.assertIn(f"## A — Alpha ({CONTRACT['render_texts']['belief_count'].format(count=0)})", index)
+        self.assertIn("## A — Alpha", index.splitlines())
         error = frontend.tool("query_concept", {"concept_ip": "MISSING"})
         self.assertEqual(set(error), {"content", "isError"})
         self.assertTrue(error["isError"])

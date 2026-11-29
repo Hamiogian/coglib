@@ -115,22 +115,16 @@ def _render_error(result: dict) -> str:
     return "\n".join(lines)
 
 
-def _entries_label(count: int) -> str:
-    if count == 1:
-        return RENDER_TEXTS["belief_count_one"]
-    return RENDER_TEXTS["belief_count"].format(count=count)
-
-
 def _folded_concept(concept: dict) -> str:
     return (
-        f"- {concept['concept_ip']} — {concept['name']} ({_entries_label(concept['entry_count'])}): "
+        f"- {concept['concept_ip']} — {concept['name']}: "
         f"{concept['understanding']}"
     )
 
 
 def _expanded_concept_units(concept: dict) -> list[str]:
     lines = [
-        f"## {concept['concept_ip']} — {concept['name']} ({_entries_label(concept['entry_count'])})",
+        f"## {concept['concept_ip']} — {concept['name']}",
         f"understanding: {concept['understanding']}",
     ]
     if related := _related_line(concept.get("related_concepts")):
@@ -279,10 +273,8 @@ def _occurrences(reference: dict) -> str:
 def _concept_lines(concepts: list[dict] | None) -> list[str]:
     lines = []
     for concept in concepts or []:
-        line = f"concept {concept['concept_ip']} — {concept['name']}"
-        if "entry_count" in concept:
-            line += f" ({_entries_label(concept['entry_count'])})"
-        lines.append(line)
+        # Capacity only at the wall: no belief count is shown.
+        lines.append(f"concept {concept['concept_ip']} — {concept['name']}")
         if related := _related_line(concept.get("related_concepts")):
             lines.append(f"  {related}")
     return lines
@@ -304,7 +296,7 @@ def _receipt_concept_lines(tool_name: str, result: dict) -> list[str]:
     for concept in concepts:
         count = concept.get("entry_count", 0)
         if concept["concept_ip"] == receiving_ip and count >= RENDER_TEXTS["still_one_thing_from"]:
-            lines.append(RENDER_TEXTS["still_one_thing"].format(concept_ip=concept["concept_ip"], count=count))
+            lines.append(RENDER_TEXTS["still_one_thing"].format(concept_ip=concept["concept_ip"]))
     return lines
 
 

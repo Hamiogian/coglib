@@ -38,10 +38,7 @@ class MCPEndToEndTests(DaemonTestCase):
         self.assertTrue(text["text"].strip())
         self.assertEqual(text["text"], render.render_tool_result(name, payload, is_error=(code is not None)))
         if code is not None:
-            self.assertEqual(set(payload), {"code", "message", "details"})
-            self.assertEqual(payload["code"], code)
-            self.assertEqual(payload["message"], CONTRACT["error_contract"]["codes"][code])
-            self.assertIsInstance(payload["details"], dict)
+            self.assert_error_payload(code, payload)
         return payload
 
     def exercise_stdio(self, framed):

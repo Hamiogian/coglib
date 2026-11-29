@@ -65,14 +65,19 @@ class IsolatedTestCase(unittest.TestCase):
         self.workspace = self.temp / "workspace"
         self.workspace.mkdir()
 
+    def assert_error_payload(self, code, payload):
+        self.assertEqual(set(payload), {"code", "message", "details"})
+        self.assertEqual(payload["code"], code, payload)
+        self.assertIsInstance(payload["details"], dict)
+        self.assertEqual(payload["message"], CONTRACT["error_contract"]["codes"][code].format(**payload["details"]))
+        if code == "CONCEPT_FULL":
+            self.assertIn(payload["details"]["concept_ip"], payload["message"])
+
     def assert_error(self, code, operation, *args, **kwargs):
         with self.assertRaises(CoglibError) as caught:
             operation(*args, **kwargs)
         payload = caught.exception.to_payload()
-        self.assertEqual(set(payload), {"code", "message", "details"})
-        self.assertEqual(payload["code"], code, payload)
-        self.assertEqual(payload["message"], CONTRACT["error_contract"]["codes"][code])
-        self.assertIsInstance(payload["details"], dict)
+        self.assert_error_payload(code, payload)
         return payload["details"]
 
     def until(self, condition, description):
@@ -242,10 +247,7 @@ class DaemonTestCase(IsolatedTestCase):
         self.assertEqual(result.returncode, 0 if code is None else 1, (result.stdout, result.stderr))
         payload = json.loads(result.stdout)
         if code is not None:
-            self.assertEqual(set(payload), {"code", "message", "details"})
-            self.assertEqual(payload["code"], code, payload)
-            self.assertEqual(payload["message"], CONTRACT["error_contract"]["codes"][code])
-            self.assertIsInstance(payload["details"], dict)
+            self.assert_error_payload(code, payload)
         return payload
 
     @staticmethod

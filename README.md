@@ -9,7 +9,7 @@
 ## 核心特性
 
 - **概念与概念关系**：概念是认知中被识别为一体的那个东西，以 AI 自取的助记地址 `concept_ip`、自由命名的 `name`（≤ 120 码点）与整体理解 `understanding`（≤ 500 码点）表达。某一局部被认识清楚到足以独立时用 `differentiate` 分化，母子概念之间自动建立无向关系边；`merge` 时关系转接到目标，删除时关系消失并在回执列出；关系不传递，可用 `relate_concepts` 和 `unrelate_concepts` 建立或解除。
-- **元认知化 AUI**：工具结果默认只返回英文渲染视图（`coglib-mcp --result-channel text`），保证任何 Harness 都把视图交给模型；程序化调用方可用 `--result-channel both` 额外取得 `structuredContent`。认知读取以 `<coglib:beliefs>` 呈现，待复核以 `<coglib:review_alert>` 触发；每个工具结果都为 AI 正在处理的概念附上 `related:` 行，引导注意力流向相关概念；概念标题、折叠行与回执中的概念行都显示信念条数。新增、移入或合并条目后，若接收条目的概念已有 8 条及以上信念，回执会提示重新审视这些信念是否仍属同一个概念。每个概念最多容纳 10 条信念，超出时返回 `CONCEPT_FULL`。
+- **元认知化 AUI**：工具结果默认只返回英文渲染视图（`coglib-mcp --result-channel text`），保证任何 Harness 都把视图交给模型；程序化调用方可用 `--result-channel both` 额外取得 `structuredContent`。认知读取以 `<coglib:beliefs>` 呈现，待复核以 `<coglib:review_alert>` 触发；每个工具结果都为 AI 正在处理的概念附上 `related:` 行，引导注意力流向相关概念。新增、移入或合并条目后，回执可能提示重新审视这些信念是否仍属同一个概念。写入超出概念容量时返回 `CONCEPT_FULL`。
 - **注意力特权由 Harness 适配承担**：`initialize_instructions` 只保留简短的契约说明；完整的主体关系、写入时机与概念图谱说明作为单一来源的 attention brief，由 `coglib-admin brief <library_id>` 输出，供各 Harness 适配（如 Codex hooks）在绑定、压缩与恢复后注入。
 - **主体连续性与人工审批换绑**：同一认知库任一时刻仅绑定一个活跃会话；旧会话离线后归属仍持久保留，不同会话请求接续已有认知库立即返回 `pending_approval`，需由用户在 WSL 终端执行 `coglib-admin requests` 审批 `yes`/`no`，批准后原子切绑并即时吊销旧会话（`SESSION_REBOUND`）。
 - **主体身份与重命名**：`library_id` 为唯一且持久不变的身份标识，`library_name` 为认知主体的可读名称并在 `view_index` 顶层呈现；AI 经 `rename_library` 仅可更名自己当前绑定的主体，人类管理员经 `coglib-admin rename <library_id> <new_name>` 可按 ID 立即改名。新建与改名均允许重名并在回执中给出同名库 ID 提示；快照恢复保留当前主体名称。
@@ -19,7 +19,7 @@
   - 通用标准 stdio MCP 前端（`coglib-mcp`）按需自动唤起脱离会话的本地 Unix Domain Socket 守护进程（`flock` 单例锁 + `(st_dev, st_ino)` 防大小写别名脑裂 + 双向 `SO_PEERCRED` UID 校验 + `daemon.sock` / `admin.sock` 通道隔离 + SQLite `synchronous=FULL` 落盘与 WAL/DELETE 自动适配）。
   - 数据保存在工作区隐藏目录 `.coglib/`（`registry.db`、`libraries/<library_id>.db`、`snapshots/`、`runtime.json`），socket 与锁文件放在 Linux 原生运行时目录（`$XDG_RUNTIME_DIR/coglib/` 或 `/tmp/coglib-<uid>/`）。
   - `coglib-admin` 日常查看命令默认纯只读零副作用；人工写/强解绑/回滚/删整库须显式子命令、二次确认（删整库手输完整 `library_id`）及改前自动 SQLite 在线备份。
-- **三层自然认知提取与全库搜索**：概念的名称与整体理解（始终可见）→ 信条与 high/medium/low 置信度（按最近使用顺序统一排全库并自动展开前 15 个概念，每个概念上限 10 条，AI 自选正整数编号）→ 解说与证据链（按条目 IP 深读）。全库 7 字段字面/多词搜索覆盖折叠概念，版本绑定不透明游标分页。
+- **三层自然认知提取与全库搜索**：概念的名称与整体理解（始终可见）→ 信条与 high/medium/low 置信度（按最近使用顺序统一排全库并自动展开前 15 个概念，AI 自选正整数编号）→ 解说与证据链（按条目 IP 深读）。全库 7 字段字面/多词搜索覆盖折叠概念，版本绑定不透明游标分页。
 - **`@IP` 认知更新反向传播**：提交文本严格校验不存在的 `@IP` 与自引用 `@自己`；修改触发**灰色警戒**（可经 `update_entry` 或 `ack_review` 解除），删除（含级联删除概念）触发**黑色断链**（锁定该黑色 IP 暂禁复用直至全库断链清完）；只要存在未解决待复核，每次修改操作回执持续提醒但不拦截。
 
 ## MCP 工具

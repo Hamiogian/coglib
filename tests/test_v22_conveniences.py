@@ -95,14 +95,13 @@ class RelationTests(EngineTestCase):
         self.assertEqual(self.relation("unrelate_concepts", "A", "B", request_id="remove"), removed)
         self.assertEqual(self.persisted_state(), after)
         self.assertEqual([row["tool"] for row in self.engine.admin_log(2)], ["unrelate_concepts", "relate_concepts"])
-        count = TEXTS["belief_count"].format(count=0)
         self.assertEqual(render_tool_result("relate_concepts", add).splitlines(), [
             TEXTS["relate_concepts_receipt"].format(concept_ip="B", other_concept_ip="A"),
-            f"concept B — B ({count})", "  related: A (A)", f"concept A — A ({count})", "  related: B (B)",
+            "concept B — B", "  related: A (A)", "concept A — A", "  related: B (B)",
         ])
         self.assertEqual(render_tool_result("unrelate_concepts", removed).splitlines(), [
             TEXTS["unrelate_concepts_receipt"].format(concept_ip="A", other_concept_ip="B"),
-            f"concept A — A ({count})", f"concept B — B ({count})",
+            "concept A — A", "concept B — B",
         ])
 
     def test_relation_errors_and_shared_differentiation_links(self):
