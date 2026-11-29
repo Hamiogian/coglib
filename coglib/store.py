@@ -289,6 +289,7 @@ def append_audit(db: sqlite3.Connection, actor: str, tool: str, action: str, sum
 def metadata(db: sqlite3.Connection) -> dict:
     values = dict(db.execute("SELECT key, value FROM meta"))
     values["diary_revision"] = int(values["diary_revision"]) if values["schema_version"] == SCHEMA_VERSION else 0
+    values["focus_revision"] = int(values.get("focus_revision", 0))
     for field in ("revision", "content_generation", "last_used_seq"):
         values[field] = int(values[field])
     values["library_name"] = values["library_name"] or None
@@ -331,11 +332,20 @@ def remove_db_files(path: Path) -> None:
     fsync_path(path.parent)
 
 
+def _init_focus(db: sqlite3.Connection) -> None:
+    db.execute("""CREATE TABLE focus(
+        position INTEGER PRIMARY KEY CHECK(position BETWEEN 0 AND 9),
+        concept_ip TEXT NOT NULL UNIQUE REFERENCES families(family_ip) ON UPDATE CASCADE ON DELETE CASCADE
+    )""")
+    db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('focus_revision', '0')")
+
+
 def _init_boards(db: sqlite3.Connection) -> None:
     for statement in _BOARD_SCHEMA:
         db.execute(statement)
     db.execute("INSERT INTO diary_pages(page, text, opened_at) VALUES (1, '', ?)", (now(),))
     db.execute("INSERT INTO meta(key, value) VALUES ('diary_revision', '0')")
+    _init_focus(db)
 
 
 def init_library_db(db_path: Path, library_id: str, library_name: str | None) -> None:
@@ -437,6 +447,8 @@ def _migrate_schema(db: sqlite3.Connection, version: str) -> None:
     if version != SCHEMA_VERSION:
         _init_boards(db)
         set_meta(db, "schema_version", SCHEMA_VERSION)
+    elif not _has_table(db, "focus"):
+        _init_focus(db)
     db.execute(_CURSOR_SCHEMA)
 
 
@@ -449,8 +461,12 @@ def _has_pre_board_v2_schema(version: str) -> bool:
     return version == "2.0.0" or (isinstance(version, str) and re.fullmatch(r"2\.1\.[0-9]+", version) is not None)
 
 
-def _has_cursor_table(db: sqlite3.Connection) -> bool:
-    return db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'cursors' AND type = 'table'").fetchone() is not None
+def _has_table(db: sqlite3.Connection, name: str) -> bool:
+    return db.execute("SELECT 1 FROM sqlite_schema WHERE name = ? AND type = 'table'", (name,)).fetchone() is not None
+
+
+def _schema_is_current(db: sqlite3.Connection, version: str) -> bool:
+    return version == SCHEMA_VERSION and _has_table(db, "cursors") and _has_table(db, "focus")
 
 
 def migrate_library_db(path: Path, backup_path: Path, actor: str = "system") -> dict | None:
@@ -458,14 +474,14 @@ def migrate_library_db(path: Path, backup_path: Path, actor: str = "system") -> 
     path = Path(path)
     with transaction(path) as db:
         version = metadata(db)["schema_version"]
-        if version == SCHEMA_VERSION and _has_cursor_table(db):
+        if _schema_is_current(db, version):
             return None
     if version != SCHEMA_VERSION and version not in _V1_SCHEMA_VERSIONS and not _has_pre_board_v2_schema(version):
         raise error(STORAGE_ERROR, reason=f"unsupported library schema_version {version}")
     backup_sqlite_db(path, backup_path)
     with transaction(path, write=True) as db:
         version = metadata(db)["schema_version"]
-        if version == SCHEMA_VERSION and _has_cursor_table(db):
+        if _schema_is_current(db, version):
             return None
         _migrate_schema(db, version)
         summary = {"from": version, "to": SCHEMA_VERSION, "backup": str(backup_path)}
@@ -476,9 +492,10 @@ def migrate_library_db(path: Path, backup_path: Path, actor: str = "system") -> 
 def _validate_snapshot_layout(db: sqlite3.Connection, version: str) -> None:
     current = _V2_LIBRARY_COLUMNS | _BOARD_COLUMNS
     if version == SCHEMA_VERSION:
-        # Early 2.2.0 snapshots predate stored cursors. Restore creates the table for them.
-        if _has_cursor_table(db):
-            current["cursors"] = "token body created_seq"
+        # Restore adds these tables to early 2.2.0 snapshots that predate them.
+        for table, columns in (("cursors", "token body created_seq"), ("focus", "position concept_ip")):
+            if _has_table(db, table):
+                current[table] = columns
         expected = current
     elif _has_pre_board_v2_schema(version):
         expected = _V2_LIBRARY_COLUMNS
@@ -506,7 +523,8 @@ def _validate_snapshot(db: sqlite3.Connection) -> dict:
     if (
         not saved["library_id"]
         or (saved["library_name"] is not None and not isinstance(saved["library_name"], str))
-        or any(saved[key] < 0 for key in ("revision", "content_generation", "last_used_seq", "diary_revision"))
+        or any(saved[key] < 0 for key in ("revision", "content_generation", "last_used_seq", "diary_revision",
+                                           "focus_revision"))
     ):
         raise error(STORAGE_ERROR, reason="invalid coglib snapshot metadata")
     return saved

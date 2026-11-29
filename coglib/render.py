@@ -203,6 +203,9 @@ def index_parts(result: dict, part_bytes: int | None = DEFAULT_PART_BYTES) -> li
             append(notice, "\n")
     else:
         append(BOARD_TEXTS["index_diary_empty"].format())
+    focus = result.get("focus", [])
+    focus_key = "index_focus" if focus else "index_focus_empty"
+    append(BOARD_TEXTS[focus_key].format(concept_ips=", ".join(focus)))
     if not concepts:
         append("This library has no concepts yet. Create one with create_concept to start.")
     for concept in expanded:
@@ -250,6 +253,10 @@ def _render_read_diary(result: dict) -> str:
 
 
 def _render_board_receipt(tool: str, result: dict) -> str:
+    if tool == "set_focus":
+        ips = result["concept_ips"]
+        key = "set_focus_receipt" if ips else "set_focus_cleared_receipt"
+        return BOARD_TEXTS[key].format(concept_ips=", ".join(ips))
     receipt = BOARD_TEXTS[tool + "_receipt"].format()
     if tool in ("write_diary", "edit_diary") and (notice := _diary_notice(result)):
         return receipt + "\n" + notice

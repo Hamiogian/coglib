@@ -31,7 +31,7 @@ SPLIT_REQUIRED = {
 }
 BOARD_REQUIRED = {
     "read_diary": [], "write_diary": ["text"], "edit_diary": ["old_text", "new_text"],
-    "close_diary": [], "set_goal": ["text"],
+    "close_diary": [], "set_goal": ["text"], "set_focus": ["concept_ips"],
 }
 CONVENIENCE_REQUIRED = {
     "relate_concepts": ["concept_ip", "other_concept_ip"],
@@ -64,7 +64,7 @@ class ContractTests(IsolatedTestCase):
     def test_contract_has_exact_tools_classification_and_error_envelopes(self):
         self.assertEqual(contract.SERVER_NAME, "coglib")
         self.assertEqual(contract.SERVER_VERSION, CONTRACT["version"])
-        self.assertEqual(len(CONTRACT["tools"]), 27)
+        self.assertEqual(len(CONTRACT["tools"]), 28)
         self.assertEqual(set(SCHEMAS), TOOLS)
         self.assertEqual([tool["name"] for tool in contract.TOOLS], list(SCHEMAS))
         self.assertEqual(contract.STRICTLY_READONLY_TOOLS, READONLY)
@@ -284,6 +284,8 @@ class ContractTests(IsolatedTestCase):
             ("view_index", {"expanded_concepts": list("ABCDEFGHIJKLMNOP")}),
             ("view_index", {"expanded_concepts": ["A", "A"]}),
             ("view_index", {"expanded_concepts": ["A\n"]}),
+            ("set_focus", {"concept_ips": list("ABCDEFGHIJK")}),
+            ("set_focus", {"concept_ips": ["A", "A"]}),
             ("update_entry", update | {"confidence": "High"}),
             ("update_entry", update | {"confidence": "高"}),
             ("create_entry", {"entry_ip": "A-1", "belief": "incomplete"}),
@@ -320,6 +322,8 @@ class ContractTests(IsolatedTestCase):
                 self.assert_validation("merge_concept", merge | {"entry_number_map": {"A-1": number}}, True)
                 self.assert_validation("query_entry", {"entry_ip": f"A-{number}"}, True)
         self.assert_validation("view_index", {"expanded_concepts": []}, True)
+        self.assert_validation("set_focus", {"concept_ips": []}, True)
+        self.assert_validation("set_focus", {"concept_ips": list("ABCDEFGHIJ")}, True)
         self.assert_validation("create_concept", {"concept_ip": "A", "name": "名" * 120,
                                                   "understanding": "理" * 500}, True)
         self.assert_validation("update_concept", {"concept_ip": "A", "name": "renamed"}, True)

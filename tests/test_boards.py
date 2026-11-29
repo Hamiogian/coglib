@@ -1,4 +1,4 @@
-"""The v2.2 diary and goal through the engine, renderer and bound tool dispatch."""
+"""The v2.2 boards through the engine, renderer and bound tool dispatch."""
 
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
@@ -33,6 +33,144 @@ class BoardTests(EngineTestCase):
 
     def close(self, **extra):
         return self.engine.mutate("close_diary", extra)
+
+    def set_focus(self, ips, **extra):
+        return self.engine.mutate("set_focus", {"concept_ips": ips, **extra})
+
+    def test_focus_replace_clear_retry_and_validation_are_atomic(self):
+        for ip in ("METHOD", "BUG", "PLAN"):
+            self.concept(ip)
+        meta, usage = self.state()
+        original = ["PLAN", "METHOD"]
+        first = self.set_focus(original, request_id="first")
+        self.assertEqual(first, {"concept_ips": original})
+        self.assertEqual(render.render_tool_result("set_focus", first),
+                         TEXTS["set_focus_receipt"].format(concept_ips=", ".join(original)))
+        self.assertEqual(self.engine.view_index()["focus"], original)
+        self.set_focus(["BUG"])
+        self.assertEqual(self.engine.admin_inspect()["focus"], ["BUG"])
+        before = self.persisted_state()
+        details = self.assert_error("CONCEPT_NOT_FOUND", self.set_focus, ["PLAN", "METHO", "GONE"], request_id="bad")
+        self.assertEqual(details, {"concept_ip": "METHO", "similar": ["METHOD"]})
+        self.assert_error("INVALID_ARGUMENT", self.set_focus, ["BUG", "BUG"])
+        self.assert_error("INVALID_ARGUMENT", self.set_focus, list("ABCDEFGHIJK"))
+        self.assert_error("IDEMPOTENCY_CONFLICT", self.set_focus, original[::-1], request_id="first")
+        self.assertEqual(self.set_focus(original, request_id="first"), first)
+        self.assertEqual(self.persisted_state(), before)
+        cleared = self.set_focus([])
+        self.assertEqual(render.render_tool_result("set_focus", cleared), TEXTS["set_focus_cleared_receipt"])
+        self.assertEqual(self.engine.view_index()["focus"], [])
+        self.assertEqual(self.state(), (meta | {"focus_revision": meta["focus_revision"] + 3}, usage))
+        self.assertTrue(all(row["summary"] == {} for row in self.engine.admin_log() if row["tool"] == "set_focus"))
+
+    def test_focus_follows_readdress_merge_and_delete_in_place(self):
+        for ip in "ABCD":
+            self.concept(ip)
+        self.set_focus(["B", "A", "C"])
+        change = self.engine.manage_concept
+        change("readdress", concept_ip="A", new_concept_ip="X")
+        self.assertEqual(self.engine.view_index()["focus"], ["B", "X", "C"])
+        change("merge", concept_ip="X", target_concept_ip="D")
+        self.assertEqual(self.engine.view_index()["focus"], ["B", "D", "C"])
+        change("merge", concept_ip="B", target_concept_ip="C")
+        self.assertEqual(self.engine.view_index()["focus"], ["D", "C"])
+        change("delete", concept_ip="D")
+        self.assertEqual(self.engine.view_index()["focus"], ["C"])
+
+    def test_failed_merge_rolls_back_focus_transfer(self):
+        for ip in "AB":
+            self.concept(ip)
+        self.set_focus(["A"])
+        with store.transaction(self.path, write=True) as db:
+            db.execute("""CREATE TRIGGER stop_merge BEFORE DELETE ON families
+                          BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
+        before = self.persisted_state()
+        self.assert_error("STORAGE_ERROR", self.engine.manage_concept, "merge", concept_ip="A", target_concept_ip="B")
+        self.assertEqual(self.persisted_state(), before)
+
+    def test_differentiate_and_close_diary_keep_focus(self):
+        self.concept("A")
+        self.create("A-1")
+        self.set_focus(["A"])
+        self.engine.manage_concept("differentiate", concept_ip="A", new_concept_ip="B", name="B",
+                                   understanding="topic B", entry_ips=["A-1"])
+        self.assertEqual(self.engine.view_index()["focus"], ["A"])
+        self.write("carry")
+        self.close()
+        self.assertEqual(self.engine.view_index()["focus"], ["A"])
+
+    def test_focus_and_explicit_expansion_order_counts_and_placement(self):
+        ips = list("ABCDEFGHIJKLMNOPQR")
+        for ip in ips:
+            self.concept(ip)
+        # A and B are the least recent; the two most recent tie and must sort by IP.
+        self.engine.manage_concept("relate", concept_ip="R", other_concept_ip="Q")
+        recent = ["Q", "R", *reversed(ips[:-2])]
+        focus = ["B", "A"]
+        block = TEXTS["index_focus"].format(concept_ips=", ".join(focus))
+        for named, selection, expanded in (
+            ([], None, recent[:15]),
+            (focus, None, focus + recent[:13]),
+            (focus, ["M", "C"], ["M", "C"]),
+            (focus, [], []),
+        ):
+            with self.subTest(focus=named, selection=selection):
+                self.set_focus(named)
+                index = self.engine.view_index(selection)
+                folded = [ip for ip in recent if ip not in expanded]
+                self.assertEqual([r["concept_ip"] for r in index["concepts"] if "entries" in r], expanded)
+                self.assertEqual([r["concept_ip"] for r in index["concepts"] if "entries" not in r], folded)
+                text = render.render_tool_result("view_index", index)
+                self.assertIn(index_heading(len(expanded), len(folded)), text)
+                boards = "\n\n".join((TEXTS["index_goal_empty"], TEXTS["index_diary_empty"],
+                                      block if named else TEXTS["index_focus_empty"]))
+                self.assertIn(boards + "\n\n", text)
+                # Each concept's understanding is visible in both its full and folded form.
+                positions = [text.index("topic " + ip, text.index(boards) + len(boards)) for ip in expanded + folded]
+                self.assertEqual(positions, sorted(positions))
+
+    def test_oversized_focus_stays_whole_at_small_part_budget(self):
+        ip = "A" * 2048
+        self.concept(ip, "topic", name="A")
+        self.set_focus([ip])
+        block = TEXTS["index_focus"].format(concept_ips=ip)
+        for selection in (None, []):
+            with self.subTest(selection=selection):
+                page = self.engine.view_index(selection, part_bytes=2048)
+                bodies = [page["body"]]
+                while page["cursor"]:
+                    page = self.engine.view_index(cursor=page["cursor"], part_bytes=2048)
+                    bodies.append(page["body"])
+                self.assertEqual(bodies[1], block)
+                self.assertTrue(bodies[0].endswith(TEXTS["index_diary_empty"]))
+                self.assertEqual("\n\n".join(bodies).count(block), 1)
+
+    def test_focus_changes_stale_default_and_explicit_cursors_even_if_expansion_matches(self):
+        self.concept("A")
+        self.write("x" * 2100)
+        self.set_focus(["A"], request_id="first")
+        cursors = [self.engine.view_index(selection, part_bytes=2048)["cursor"] for selection in (None, ["A"], [])]
+        self.set_focus(["A"])
+        for cursor in cursors:
+            self.assertEqual(self.engine.view_index(cursor=cursor, part_bytes=2048)["part"], 2)
+        self.set_focus([])
+        self.set_focus(["A"], request_id="first")
+        for cursor in cursors:
+            self.assert_error("STALE_CURSOR", self.engine.view_index, cursor=cursor, part_bytes=2048)
+        self.set_focus(["A"])
+        for cursor in cursors:
+            self.assert_error("STALE_CURSOR", self.engine.view_index, cursor=cursor, part_bytes=2048)
+
+    def test_default_cursor_rechecks_recency_after_the_focused_concepts(self):
+        for ip in "ABC":
+            self.concept(ip)
+        self.set_focus(["A"])
+        self.write("x" * 2100)
+        default = self.engine.view_index(part_bytes=2048)["cursor"]
+        explicit = self.engine.view_index(["A", "C", "B"], part_bytes=2048)["cursor"]
+        self.engine.query_concept("B")
+        self.assert_error("STALE_CURSOR", self.engine.view_index, cursor=default, part_bytes=2048)
+        self.assertEqual(self.engine.view_index(cursor=explicit, part_bytes=2048)["part"], 2)
 
     def test_append_edit_and_remove_preserve_exact_text(self):
         self.write("a\nb\n")
@@ -219,7 +357,8 @@ class BoardTests(EngineTestCase):
             "\n\n".join((index_heading(1, 0),
                          TEXTS["index_goal_empty"], diary_heading + "\nstart")),
             prefix + line,
-            prefix + "尾\r\n\n" + "\n\n## A — A\nunderstanding: topic A\n" + RENDER_TEXTS["no_beliefs"],
+            prefix + "尾\r\n\n\n\n" + TEXTS["index_focus_empty"] + "\n\n## A — A\nunderstanding: topic A\n"
+            + RENDER_TEXTS["no_beliefs"],
         ])
 
     def test_oversized_diary_units_stand_alone_and_absorb_notice_opens_next_part(self):
@@ -233,6 +372,7 @@ class BoardTests(EngineTestCase):
             TEXTS["index_diary_heading"] + "\n" + first,
             TEXTS["index_diary_continued"] + "\n" + second,
             TEXTS["absorb_invitation"].format(size=f"{size / 1024:.1f} KB", limit="19.0 KB", fallback="0.5 KB") +
+            "\n\n" + TEXTS["index_focus_empty"] +
             "\n\nThis library has no concepts yet. Create one with create_concept to start.",
         ])
 
@@ -248,7 +388,7 @@ class BoardTests(EngineTestCase):
             entry_lines.append(f"- A-{number} [medium]: {belief}")
         heading = index_heading(1, 1)
         diary = TEXTS["index_diary_heading"] + "\n" + line
-        first = "\n\n".join((heading, TEXTS["index_goal_empty"], diary))
+        first = "\n\n".join((heading, TEXTS["index_goal_empty"], diary, TEXTS["index_focus_empty"]))
         folded = (
             "## Folded concepts (read with query_concept or search_entries)\n"
             "- B — B: topic B"
@@ -262,7 +402,7 @@ class BoardTests(EngineTestCase):
         shorter_line = "é" * 2350
         self.edit(line, shorter_line)
         diary = TEXTS["index_diary_heading"] + "\n" + shorter_line
-        first = "\n\n".join((heading, TEXTS["index_goal_empty"], diary))
+        first = "\n\n".join((heading, TEXTS["index_goal_empty"], diary, TEXTS["index_focus_empty"]))
         self.assert_index_parts([
             first, "\n".join(("## A — A", "understanding: topic A", *entry_lines[:2]))
             + "\n\n" + folded,
@@ -278,7 +418,7 @@ class BoardTests(EngineTestCase):
         self.assert_index_parts([
             "\n\n".join((index_heading(0, 5),
                          TEXTS["index_goal_empty"],
-                         TEXTS["index_diary_heading"] + "\n" + line)),
+                         TEXTS["index_diary_heading"] + "\n" + line, TEXTS["index_focus_empty"])),
             "\n".join(("## Folded concepts (read with query_concept or search_entries)", *folded[:4])),
             folded[4],
         ], expanded_concepts=[])
@@ -376,13 +516,15 @@ class BoardTests(EngineTestCase):
         self.close()
         self.edit("previous", "current")
         self.engine.mutate("set_goal", {"text": "goal"})
+        self.set_focus(["A"])
         snapshot = self.workspace / "saved.db"
         store.backup_sqlite_db(self.path, snapshot)
         self.close()
         self.write("after snapshot")
         self.engine.mutate("set_goal", {"text": "later"})
+        self.set_focus([])
         store.restore_library_db(self.path, snapshot)
-        for table in ("diary_pages", "diary_log", "diary_page_changes", "goal"):
+        for table in ("diary_pages", "diary_log", "diary_page_changes", "goal", "focus"):
             self.assertEqual(db_rows(self.path, f"SELECT * FROM {table}"), db_rows(snapshot, f"SELECT * FROM {table}"))
 
 
@@ -399,7 +541,7 @@ class BoardDispatchTests(IsolatedTestCase):
     def test_all_board_tools_require_a_current_binding_including_retries(self):
         calls = [("read_diary", {}), ("write_diary", {"text": "hello", "request_id": "append"}),
                  ("edit_diary", {"old_text": "hello", "new_text": "hi"}), ("close_diary", {}),
-                 ("set_goal", {"text": "aim"})]
+                 ("set_goal", {"text": "aim"}), ("set_focus", {"concept_ips": [], "request_id": "clear"})]
         for name, args in calls:
             with self.subTest(tool=name):
                 self.assert_error("BINDING_REQUIRED", self.service.tool, "unbound", name, args)

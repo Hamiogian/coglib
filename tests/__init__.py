@@ -24,7 +24,7 @@ MCP = ROOT / "coglib" / "bin" / "coglib-mcp"
 TIMEOUT = 3
 PROCESS_TIMEOUT = 5
 CONTRACT = json.loads((ROOT / "docs" / "contract.json").read_text(encoding="utf-8"))
-EMPTY_BOARDS = {"goal": None, "diary": {"text": "", "size_bytes": 0, "trigger_bytes": 21504,
+EMPTY_BOARDS = {"goal": None, "focus": [], "diary": {"text": "", "size_bytes": 0, "trigger_bytes": 21504,
                                        "limit_bytes": 28672, "fallback_bytes": 7168}}
 ENTRY = {
     "belief": "original belief",
@@ -40,9 +40,9 @@ def db_rows(path, sql, parameters=()):
 
 
 def downgrade_to_v2(db, version="2.0.0"):
-    for table in ("diary_log", "diary_page_changes", "diary_pages", "goal", "cursors"):
+    for table in ("diary_log", "diary_page_changes", "diary_pages", "goal", "focus", "cursors"):
         db.execute(f"DROP TABLE {table}")
-    db.execute("DELETE FROM meta WHERE key = 'diary_revision'")
+    db.execute("DELETE FROM meta WHERE key IN ('diary_revision', 'focus_revision')")
     db.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (version,))
 
 

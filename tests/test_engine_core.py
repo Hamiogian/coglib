@@ -114,7 +114,7 @@ class EntryAndIndexTests(EngineTestCase):
         self.assertEqual(before[1]["A"], before[1]["B"])
         ordered = ["A", "B", *reversed(families[2:])]
         default = self.engine.view_index()
-        self.assertEqual(set(default), {"goal", "diary", "library_id", "library_name", "concepts", "pending_reviews"})
+        self.assertEqual(set(default), {"goal", "diary", "focus", "library_id", "library_name", "concepts", "pending_reviews"})
         self.assertEqual((default["library_id"], default["library_name"]), ("L-ACCEPTANCE", "Acceptance"))
         self.assertEqual([row["concept_ip"] for row in default["concepts"]], ordered)
         reviews = [{"entry_ip": "A-2", "target_ip": "A-1", "fields": ["explanation"],
@@ -136,12 +136,12 @@ class EntryAndIndexTests(EngineTestCase):
         for selection in (["C", "A"], []):
             with self.subTest(selection=selection):
                 override = self.engine.view_index(selection)
-                self.assertEqual([row["concept_ip"] for row in override["concepts"]], ordered)
-                self.assertEqual([row["concept_ip"] for row in override["concepts"] if "entries" in row],
-                                 [ip for ip in ordered if ip in selection])
+                self.assertEqual([row["concept_ip"] for row in override["concepts"]],
+                                 selection + [ip for ip in ordered if ip not in selection])
+                self.assertEqual([row["concept_ip"] for row in override["concepts"] if "entries" in row], selection)
                 self.assertEqual(override["pending_reviews"], reviews)
                 if selection:
-                    self.assertEqual(override["concepts"][-1]["entries"][0]["belief"], beliefs["C"])
+                    self.assertEqual(override["concepts"][0]["entries"][0]["belief"], beliefs["C"])
         self.assertEqual(self.state(), before)
 
 

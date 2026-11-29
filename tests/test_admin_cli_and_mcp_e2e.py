@@ -119,10 +119,15 @@ class MCPEndToEndTests(DaemonTestCase):
 
     def test_part_bytes_through_stdio_with_fixed_diary_pages(self):
         lines = [str(n) * 1800 for n in range(6)]
-        for size, expected_parts in ((2048, 6), (None, 2), (36000, 1)):
+        ip = "A" * 200
+        focus_block = CONTRACT["board_texts"]["index_focus"].format(concept_ips=ip)
+        for size, expected_parts in ((2048, 7), (None, 2), (36000, 1)):
             with self.subTest(part_bytes=size):
                 frontend = self.mcp(part_bytes=size)
-                self.assert_tool(frontend, "bind_library", {})
+                library_id = self.assert_tool(frontend, "bind_library", {})["library_id"]
+                self.assert_tool(frontend, "create_concept", {"concept_ip": ip, "name": "A", "understanding": "topic"})
+                self.assertEqual(self.assert_tool(frontend, "set_focus", {"concept_ips": [ip]}), {"concept_ips": [ip]})
+                self.assertEqual(self.admin("inspect", library_id)["focus"], [ip])
                 for line in lines:
                     self.assert_tool(frontend, "write_diary", {"text": line})
                 diary = self.assert_tool(frontend, "read_diary", {})
@@ -136,6 +141,9 @@ class MCPEndToEndTests(DaemonTestCase):
                     self.assertEqual(page["part"], number)
                     text += render.render_tool_result("view_index", page)
                 self.assertFalse(page.get("cursor"))
+                self.assertEqual(text.count(focus_block), 1)
+                if size == 2048:
+                    self.assertTrue(page["body"].startswith(focus_block))
                 for line in lines:
                     self.assertEqual(text.count(line), 1)
 

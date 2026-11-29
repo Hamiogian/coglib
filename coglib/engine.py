@@ -36,7 +36,7 @@ CONCEPT_ACTIONS = {
     "delete_concept": "delete", "move_entry": "move_entry", "differentiate_concept": "differentiate",
     "merge_concept": "merge", "relate_concepts": "relate", "unrelate_concepts": "unrelate",
 }
-BOARD_WRITES = {"write_diary", "edit_diary", "close_diary", "set_goal"}
+BOARD_WRITES = {"write_diary", "edit_diary", "close_diary", "set_goal", "set_focus"}
 WRITE_ACTIONS = ENTRY_ACTIONS | CONCEPT_ACTIONS | {name: name for name in BOARD_WRITES}
 
 _ENTRY_ADDRESSES = """
@@ -227,7 +227,11 @@ def _entry_summary(row: sqlite3.Row, pending_entries: set[str]) -> dict:
     }
 
 
-def _index(db: sqlite3.Connection, expanded_concepts: list[str] | None = None) -> dict:
+def _focus(db: sqlite3.Connection) -> list[str]:
+    return [ip for (ip,) in db.execute("SELECT concept_ip FROM focus ORDER BY position")]
+
+
+def _index(db: sqlite3.Connection, focus: list[str], expanded_concepts: list[str] | None = None) -> dict:
     reviews = _reviews(db)
     pending_entries = {review["entry_ip"] for review in reviews}
     concepts = db.execute(
@@ -236,6 +240,11 @@ def _index(db: sqlite3.Connection, expanded_concepts: list[str] | None = None) -
            FROM families f LEFT JOIN entries e ON e.family_object_id = f.object_id
            GROUP BY f.object_id ORDER BY f.last_used_seq DESC, f.family_ip"""
     ).fetchall()
+    first = focus if expanded_concepts is None else expanded_concepts
+    if first:
+        priority = {ip: position for position, ip in enumerate(first)}
+        # Stable sort keeps the other concepts in usage order, including the IP tie-break.
+        concepts.sort(key=lambda row: priority.get(row["concept_ip"], len(priority)))
     expanded = (
         {row["concept_ip"] for row in concepts[:_DEFAULT_EXPANSION]}
         if expanded_concepts is None else set(expanded_concepts)
@@ -657,6 +666,9 @@ def _relocate(db: sqlite3.Connection, args: dict, revision: int) -> tuple[dict, 
         )
         if action == "merge":
             _transfer_links(db, source_id, target_id, revision)
+            # If the target already has a position, deleting the source cascades to its focus row.
+            db.execute("UPDATE OR IGNORE focus SET concept_ip = ? WHERE concept_ip = ?",
+                       (destination, source["concept_ip"]))
             db.execute("DELETE FROM families WHERE object_id = ?", (source_id,))
 
     for object_id, field, rewritten in rewrites:
@@ -706,6 +718,7 @@ class LibraryEngine:
         return {
             "goal": goal["text"] if goal else None,
             "diary": {"text": text, **self._diary_sizes(len(text.encode("utf-8")))},
+            "focus": _focus(db),
         }
 
     def view_index(self, expanded_concepts: list[str] | None = None, cursor: str | None = None, *,
@@ -734,28 +747,29 @@ class LibraryEngine:
                 if len(choices) != 5:
                     raise error(codes.INVALID_CURSOR)
                 _, saved_page, saved_revision, expanded_concepts, saved_digest = choices
-                if (type(saved_page) is not int or type(saved_revision) is not int
-                        or not isinstance(expanded_concepts, list) or not isinstance(saved_digest, str)
+                if type(saved_page) is not int or type(saved_revision) is not int or not isinstance(saved_digest, str):
+                    raise error(codes.INVALID_CURSOR)
+                if expanded_concepts is not None and (not isinstance(expanded_concepts, list)
                         or not all(isinstance(ip, str) for ip in expanded_concepts)):
                     raise error(codes.INVALID_CURSOR)
                 if (saved_library != identity["library_id"] or saved_generation != generation
                         or choices[:3] != page_binding):
                     raise error(codes.STALE_CURSOR)
-            result = {**library, **self._boards(db, page), **_index(db, expanded_concepts)}
+            boards = self._boards(db, page)
+            result = {**library, **boards, **_index(db, boards["focus"], expanded_concepts)}
             parts = index_parts(result, part_bytes)
             if cursor is None and len(parts) == 1:
                 return result
 
             expanded = [concept["concept_ip"] for concept in result["concepts"] if "entries" in concept]
-            # Goal, review and usage-order changes can move boundaries without advancing content_generation.
-            digest = hashlib.sha256()
+            # Bind the effective expansion and rendered boundaries, even when resuming a default selection.
+            digest = hashlib.sha256(json_text([identity["focus_revision"], expanded]).encode("ascii"))
             for body in parts:
                 digest.update(hashlib.sha256(body.encode("utf-8")).digest())
             view_digest = digest.hexdigest()
-            if cursor is not None and (expanded != expanded_concepts or view_digest != saved_digest
-                                       or not 2 <= part <= len(parts)):
+            if cursor is not None and (view_digest != saved_digest or not 2 <= part <= len(parts)):
                 raise error(codes.STALE_CURSOR)
-            binding = [identity["library_id"], [*page_binding, expanded, view_digest], generation]
+            binding = [identity["library_id"], [*page_binding, expanded_concepts, view_digest], generation]
             return {**library, "body": parts[part - 1], "part": part, "total_parts": len(parts),
                     "cursor": _encode_cursor(db, "view_index", binding, part + 1) if part < len(parts) else None}
 
@@ -868,6 +882,9 @@ class LibraryEngine:
             if tool in CONCEPT_ACTIONS:
                 subject_field = "entry_ip" if tool == "move_entry" else "concept_ip"
                 receipt.setdefault(subject_field, args[subject_field])
+            elif tool == "set_focus":
+                # Keep the focus out of the audit history. Identical retries supply the original list.
+                receipt["concept_ips"] = args["concept_ips"]
             if tool not in BOARD_WRITES and (reminder := _reviews(db)):
                 receipt["pending_reviews_reminder"] = reminder
             return receipt
@@ -891,6 +908,15 @@ class LibraryEngine:
     def _write_board(self, db: sqlite3.Connection, tool: str, args: dict, actor: str) -> dict:
         if tool == "set_goal":
             db.execute("INSERT OR REPLACE INTO goal(id, text, set_at) VALUES (1, ?, ?)", (args["text"], now()))
+            return {}
+        if tool == "set_focus":
+            ips = args["concept_ips"]
+            if ips != _focus(db):
+                for ip in ips:
+                    _concept(db, ip)
+                db.execute("DELETE FROM focus")
+                db.executemany("INSERT INTO focus(position, concept_ip) VALUES (?, ?)", enumerate(ips))
+                db.execute("UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'focus_revision'")
             return {}
 
         db.execute("UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'diary_revision'")
@@ -1100,7 +1126,8 @@ class LibraryEngine:
 
     def admin_inspect(self) -> dict:
         with transaction(self.db_path) as db:
-            return {**metadata(db), **self._boards(db), **_index(db)}
+            boards = self._boards(db)
+            return {**metadata(db), **boards, **_index(db, boards["focus"])}
 
     def admin_entry(self, entry_ip: str) -> dict:
         validate_tool_args("query_entry", {"entry_ip": entry_ip})

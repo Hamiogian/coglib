@@ -152,6 +152,30 @@ class RelatedConceptTests(EngineTestCase):
 
 
 class MigrationTests(IsolatedTestCase):
+    def test_pre_focus_library_and_snapshot_keep_boards_and_open_with_empty_focus(self):
+        registry = Registry(self.workspace)
+        library_id = registry.create_library("owner")["library_id"]
+        path = registry.library_path(library_id)
+        engine = LibraryEngine(path, library_id)
+        engine.mutate("create_concept", {"concept_ip": "A", "name": "Alpha", "understanding": "Topic"})
+        engine.mutate("set_goal", {"text": "goal"})
+        engine.mutate("write_diary", {"text": "page"})
+        expected = engine.view_index()
+        with store.transaction(path, write=True) as db:
+            db.execute("DROP TABLE focus")
+            db.execute("DELETE FROM meta WHERE key = 'focus_revision'")
+            generation = store.metadata(db)["content_generation"]
+
+        registry.reconcile_on_startup()
+        backup, = registry.snapshots_dir.iterdir()
+        self.assertEqual(db_rows(path, "SELECT value FROM meta WHERE key = 'content_generation'"), [(str(generation),)])
+        index = engine.view_index()
+        self.assertEqual(index, expected)
+        self.assertIn(CONTRACT["board_texts"]["index_focus_empty"], render.render_tool_result("view_index", index))
+        engine.mutate("set_focus", {"concept_ips": ["A"]})
+        store.restore_library_db(path, backup)
+        self.assertEqual(engine.view_index(), expected)
+
     def test_pre_cursor_2_2_library_and_snapshots(self):
         registry = Registry(self.workspace)
         library_id = registry.create_library("owner")["library_id"]

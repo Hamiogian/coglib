@@ -19,7 +19,7 @@
   - 通用标准 stdio MCP 前端（`coglib-mcp`）按需自动唤起脱离会话的本地 Unix Domain Socket 守护进程（`flock` 单例锁 + `(st_dev, st_ino)` 防大小写别名脑裂 + 双向 `SO_PEERCRED` UID 校验 + `daemon.sock` / `admin.sock` 通道隔离 + SQLite `synchronous=FULL` 落盘与 WAL/DELETE 自动适配）。
   - 数据保存在工作区隐藏目录 `.coglib/`（`registry.db`、`libraries/<library_id>.db`、`snapshots/`、`runtime.json`），socket 与锁文件放在 Linux 原生运行时目录（`$XDG_RUNTIME_DIR/coglib/` 或 `/tmp/coglib-<uid>/`）。
   - `coglib-admin` 日常查看命令默认纯只读零副作用；人工写/强解绑/回滚/删整库须显式子命令、二次确认（删整库手输完整 `library_id`）及改前自动 SQLite 在线备份。
-- **三层自然认知提取与全库搜索**：概念的名称与整体理解（始终可见）→ 信条与 high/medium/low 置信度（按最近使用顺序统一排全库并自动展开前 15 个概念，AI 自选正整数编号）→ 解说与证据链（按条目 IP 深读）。全库 7 字段字面/多词搜索覆盖折叠概念，版本绑定不透明游标分页。
+- **三层自然认知提取与全库搜索**：概念的名称与整体理解（始终可见）→ 信条与 high/medium/low 置信度（默认先按焦点顺序展开，再按最近使用顺序补足，最多展开 15 个概念，AI 自选正整数编号）→ 解说与证据链（按条目 IP 深读）。全库 7 字段字面/多词搜索覆盖折叠概念，版本绑定不透明游标分页。
 - **`@IP` 认知更新反向传播**：提交文本严格校验不存在的 `@IP` 与自引用 `@自己`；修改触发**灰色警戒**（可经 `update_entry` 或 `ack_review` 解除），删除（含级联删除概念）触发**黑色断链**（锁定该黑色 IP 暂禁复用直至全库断链清完）；只要存在未解决待复核，每次修改操作回执持续提醒但不拦截。
 
 ## MCP 工具
@@ -53,6 +53,7 @@
 | `edit_diary` | `old_text`、`new_text` | `request_id` |
 | `close_diary` | — | `request_id` |
 | `set_goal` | `text` | `request_id` |
+| `set_focus` | `concept_ips` | `request_id` |
 
 ```jsonl
 {"name":"create_concept","arguments":{"concept_ip":"METHOD","name":"方法论","understanding":"用反例检验推断的方法。"}}

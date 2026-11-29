@@ -28,7 +28,8 @@ BLACK_ALERT = f'<coglib:review_alert black="1" grey="0">\n{BLACK_LINE}\n</coglib
 RELATED = [{"concept_ip": "B", "name": "样本"}, {"concept_ip": "Z", "name": "Other"}]
 
 
-EMPTY_BOARD_TEXT = "\n\n".join(contract.BOARD_TEXTS[key] for key in ("index_goal_empty", "index_diary_empty"))
+EMPTY_BOARD_TEXT = "\n\n".join(contract.BOARD_TEXTS[key] for key in ("index_goal_empty", "index_diary_empty",
+                                                                    "index_focus_empty"))
 
 
 class RenderTests(unittest.TestCase):
