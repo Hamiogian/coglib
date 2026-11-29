@@ -355,10 +355,12 @@ def _install_agy_plugin(project: Path, workspace: Path) -> None:
         "PostToolUse": [{"matcher": "bind_library|call_mcp_tool", "hooks": [handler("post-tool-use")]}],
         "PreInvocation": [handler("pre-invocation")],
     }}
-    mcp = {"mcpServers": {"coglib": {"command": str(_BIN / "coglib-mcp"), "args": ["--workspace", str(workspace)]}}}
-    existing_mcp = _read_json(target / "mcp_config.json")
-    if isinstance(existing_mcp, dict) and "coglib" in existing_mcp.get("mcpServers", {}):
-        mcp = existing_mcp
+    mcp = _read_json(target / "mcp_config.json") or {}
+    server = mcp.setdefault("mcpServers", {}).setdefault("coglib", {
+        "command": str(_BIN / "coglib-mcp"), "args": ["--workspace", str(workspace)],
+    })
+    if _legacy_mcp_registration(server):
+        server["args"].extend(["--part-bytes", "8192"])
     with _replace_tree(_ADAPTERS / "agy", target, lambda relative: True) as staging:
         manifest = {"name": "coglib", "version": SERVER_VERSION, "description": "coglib harness adapter for agy."}
         _write_text(staging / "plugin.json", json.dumps(manifest, indent=2) + "\n")
@@ -373,14 +375,33 @@ def _install_agy_plugin(project: Path, workspace: Path) -> None:
     _remove_rules(project / _PROJECT_FILES["agy"][1])
 
 
+def _legacy_mcp_registration(server: dict) -> bool:
+    """Recognize the registration written by previous adapter installs."""
+    args = server.get("args")
+    return (server.get("command") == str(_BIN / "coglib-mcp") and isinstance(args, list)
+            and len(args) == 2 and args[0] == "--workspace" and isinstance(args[1], str))
+
+
 def _install_codex_mcp(path: Path, workspace: Path) -> None:
     original = path.read_bytes() if path.exists() else b""
-    if "coglib" in tomllib.loads(original.decode("utf-8")).get("mcp_servers", {}):
+    server = tomllib.loads(original.decode("utf-8")).get("mcp_servers", {}).get("coglib")
+    if server is not None and not _legacy_mcp_registration(server):
         return
     command = json.dumps(str(_BIN / "coglib-mcp"), ensure_ascii=False)
-    args = json.dumps(["--workspace", str(workspace)], ensure_ascii=False)
-    separator = "" if not original else "\n" if original.endswith(b"\n") else "\n\n"
-    addition = f"{separator}[mcp_servers.coglib]\ncommand = {command}\nargs = {args}\n".encode("utf-8")
+    header = f"[mcp_servers.coglib]\ncommand = {command}\nargs = "
+    args = server["args"] if server is not None else ["--workspace", str(workspace)]
+    new_args = [*args, "--part-bytes", "36000"]
+    stanza = (header + json.dumps(new_args, ensure_ascii=False) + "\n").encode("utf-8")
+    if server is not None:
+        # Upgrade the stanza emitted by the previous installer without reserializing the project TOML.
+        old = (header + json.dumps(args, ensure_ascii=False) + "\n").encode("utf-8")
+        if original.count(old) == 1:
+            updated = original.replace(old, stanza)
+            if tomllib.loads(updated.decode("utf-8"))["mcp_servers"]["coglib"]["args"] == new_args:
+                path.write_bytes(updated)
+        return
+    separator = b"" if not original else b"\n" if original.endswith(b"\n") else b"\n\n"
+    addition = separator + stanza
     tomllib.loads((original + addition).decode("utf-8"))
     with path.open("ab") as config:
         config.write(addition)

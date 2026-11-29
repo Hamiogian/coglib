@@ -342,7 +342,7 @@ class AdapterInstallTests(IsolatedTestCase):
         self.assertEqual(parsed, {"model": "existing", "mcp_servers": {
             "other": {"command": "other"},
             "coglib": {"command": str(ROOT / "coglib" / "bin" / "coglib-mcp"),
-                       "args": ["--workspace", str(self.workspace)]},
+                       "args": ["--workspace", str(self.workspace), "--part-bytes", "36000"]},
         }})
         registered = json.loads(hooks.read_bytes())["hooks"]
         self.assertEqual(set(registered), {"PostToolUse", "SessionStart"})
@@ -363,6 +363,25 @@ class AdapterInstallTests(IsolatedTestCase):
         config.write_bytes(original)
         self.install("codex")
         self.assertEqual(config.read_bytes(), original)
+
+    def test_install_upgrades_prior_adapter_registrations_once(self):
+        command = str(ROOT / "coglib" / "bin" / "coglib-mcp")
+        args = ["--workspace", str(self.workspace)]
+        codex = self.project / ".codex" / "config.toml"
+        codex.parent.mkdir()
+        prefix = b'# personal settings\r\nmodel = "existing"\r\n'
+        stanza = f"[mcp_servers.coglib]\ncommand = {json.dumps(command)}\nargs = "
+        codex.write_bytes(prefix + (stanza + json.dumps(args) + "\n").encode())
+        self.install_twice("codex", codex)
+        self.assertEqual(codex.read_bytes(), prefix + (stanza + json.dumps(args + ["--part-bytes", "36000"]) + "\n").encode())
+
+        agy = self.project / ".agent" / "plugins" / "coglib" / "mcp_config.json"
+        agy.parent.mkdir(parents=True)
+        config = {"mcpServers": {"other": {"command": "custom"}, "coglib": {"command": command, "args": args}}}
+        agy.write_text(json.dumps(config))
+        self.install_twice("agy", agy)
+        config["mcpServers"]["coglib"]["args"] = args + ["--part-bytes", "8192"]
+        self.assertEqual(json.loads(agy.read_bytes()), config)
 
     def test_agy_installs_a_workspace_plugin_and_retires_v2_0_wiring(self):
         hooks = self.project / ".agent" / "hooks.json"
@@ -401,7 +420,8 @@ class AdapterInstallTests(IsolatedTestCase):
         self.install("agy")
         mcp = json.loads((self.project / ".agent" / "plugins" / "coglib" / "mcp_config.json").read_bytes())
         self.assertEqual(mcp, {"mcpServers": {"coglib": {
-            "command": str(ROOT / "coglib" / "bin" / "coglib-mcp"), "args": ["--workspace", str(self.workspace)],
+            "command": str(ROOT / "coglib" / "bin" / "coglib-mcp"),
+            "args": ["--workspace", str(self.workspace), "--part-bytes", "8192"],
         }}})
         self.assertFalse((self.project / "GEMINI.md").exists())
 

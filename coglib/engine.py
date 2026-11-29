@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 import hashlib
 from hmac import compare_digest
 import json
+from os.path import commonprefix
 from pathlib import Path
 import sqlite3
 from uuid import uuid4
@@ -23,6 +24,8 @@ _FIELD_LIMITS = REQUIREMENTS["writing_and_concept_rules"]["rewrite_length_prefli
 _DEFAULT_EXPANSION = REQUIREMENTS["max_expanded_concepts"]
 _SEARCH_FIELDS = tuple(REQUIREMENTS["search_fields"])
 _ASCII_CASE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+DEFAULT_PART_BYTES = 8192
+MIN_PART_BYTES = 2048
 
 ENTRY_ACTIONS = {
     "create_entry": "create", "update_entry": "update", "delete_entry": "delete", "ack_review": "ack_review",
@@ -30,10 +33,10 @@ ENTRY_ACTIONS = {
 CONCEPT_ACTIONS = {
     "create_concept": "create", "update_concept": "update", "readdress_concept": "readdress",
     "delete_concept": "delete", "move_entry": "move_entry", "differentiate_concept": "differentiate",
-    "merge_concept": "merge",
+    "merge_concept": "merge", "relate_concepts": "relate", "unrelate_concepts": "unrelate",
 }
 BOARD_WRITES = {"write_diary", "edit_diary", "close_diary", "set_goal"}
-WRITE_ACTIONS = ENTRY_ACTIONS | CONCEPT_ACTIONS | {name: name for name in BOARD_WRITES}
+WRITE_ACTIONS = ENTRY_ACTIONS | CONCEPT_ACTIONS | {name: name for name in BOARD_WRITES | {"write_entries"}}
 
 _ENTRY_ADDRESSES = """
 WITH addressed AS (
@@ -65,10 +68,34 @@ _CONCEPT_SELECT = """SELECT object_id, family_ip AS concept_ip, name, topic_desc
 FROM families"""
 
 
+def _nearby_distance(left: str, right: str, limit: int = 3) -> int:
+    """Levenshtein distance, capped once a match within the limit is impossible."""
+    outside = limit + 1
+    if abs(len(left) - len(right)) > limit:
+        return outside
+    previous = {j: j for j in range(min(len(right), limit) + 1)}
+    for i, char in enumerate(left, 1):
+        current = {0: i} if i <= limit else {}
+        for j in range(max(1, i - limit), min(len(right), i + limit) + 1):
+            current[j] = min(previous.get(j, outside) + 1, current.get(j - 1, outside) + 1,
+                             previous.get(j - 1, outside) + (char != right[j - 1]))
+        if min(current.values()) > limit:
+            return outside
+        previous = current
+    return min(previous[len(right)], outside)
+
+
 def _concept(db: sqlite3.Connection, concept_ip: str) -> sqlite3.Row:
     row = db.execute(_CONCEPT_SELECT + " WHERE family_ip = ?", (concept_ip,)).fetchone()
     if row is None:
-        raise error(codes.CONCEPT_NOT_FOUND, concept_ip=concept_ip)
+        matches = []
+        for (ip,) in db.execute("SELECT family_ip FROM families"):
+            prefix = len(commonprefix((concept_ip, ip)))
+            distance = _nearby_distance(concept_ip[prefix:], ip[prefix:])
+            if prefix >= 3 or distance <= 3:
+                matches.append((-prefix if prefix >= 3 else 0, distance, ip))
+        similar = [ip for _, _, ip in sorted(matches)[:3]]
+        raise error(codes.CONCEPT_NOT_FOUND, concept_ip=concept_ip, **({"similar": similar} if similar else {}))
     return row
 
 
@@ -99,11 +126,12 @@ def _concept_views(db: sqlite3.Connection, concept_ids, *, with_entry_count: boo
     return views
 
 
-def _link(db: sqlite3.Connection, first_id: str, second_id: str, revision: int) -> None:
-    if first_id != second_id:
-        db.execute(
-            "INSERT OR IGNORE INTO concept_relations VALUES (?, ?, ?)", (*sorted((first_id, second_id)), revision)
-        )
+def _link(db: sqlite3.Connection, first_id: str, second_id: str, revision: int) -> bool:
+    if first_id == second_id:
+        return False
+    return db.execute(
+        "INSERT OR IGNORE INTO concept_relations VALUES (?, ?, ?)", (*sorted((first_id, second_id)), revision)
+    ).rowcount == 1
 
 
 def _transfer_links(db: sqlite3.Connection, source_id: str, target_id: str, revision: int) -> None:
@@ -662,13 +690,17 @@ class LibraryEngine:
             "diary": {"text": text, **self._diary_sizes(len(text.encode("utf-8")))},
         }
 
-    def view_index(self, expanded_concepts: list[str] | None = None, cursor: str | None = None) -> dict:
+    def view_index(self, expanded_concepts: list[str] | None = None, cursor: str | None = None, *,
+                   part_bytes: int = DEFAULT_PART_BYTES) -> dict:
         from .render import index_parts
 
         args = {} if expanded_concepts is None else {"expanded_concepts": expanded_concepts}
         if cursor is not None:
             args["cursor"] = cursor
         validate_tool_args("view_index", args)
+        if type(part_bytes) is not int or part_bytes < MIN_PART_BYTES:
+            raise error(codes.INVALID_ARGUMENT, field="part_bytes",
+                        reason=INVALID_ARGUMENT_REASONS["below_minimum"].format(minimum=MIN_PART_BYTES))
         with transaction(self.db_path) as db:
             identity = metadata(db)
             page = _current_page(db)
@@ -692,7 +724,7 @@ class LibraryEngine:
                         or choices[:3] != page_binding):
                     raise error(codes.STALE_CURSOR)
             result = {**library, **self._boards(db, page), **_index(db, expanded_concepts)}
-            parts = index_parts(result)
+            parts = index_parts(result, part_bytes)
             if cursor is None and len(parts) == 1:
                 return result
 
@@ -810,29 +842,69 @@ class LibraryEngine:
     def mutate(self, tool: str, args: dict, *, actor: str = "ai") -> dict:
         validate_tool_args(tool, args)
         validate_non_blank_text(actor, "actor")
-        action = WRITE_ACTIONS[tool]
         with transaction(self.db_path, write=True) as db:
             receipt = request_receipt(db, tool, args)
             if receipt is None:
-                if tool in BOARD_WRITES:
-                    receipt, audit = self._write_board(db, tool, args, actor), True
+                if tool == "write_entries":
+                    receipt = self._write_entries(db, args["operations"], actor)
                 else:
-                    apply = self._write_entry if tool in ENTRY_ACTIONS else self._manage_concept
-                    receipt, audit = apply(db, {**args, "action": action})
-                if audit:
-                    if tool in ("create_entry", "update_entry", "delete_entry"):
-                        db.execute(
-                            """INSERT OR IGNORE INTO diary_page_changes(page, entry_ip)
-                               SELECT page, ? FROM diary_pages WHERE closed_at IS NULL""", (args["entry_ip"],),
-                        )
-                    append_audit(db, actor, tool, action, receipt)
+                    receipt = self._apply_write(db, tool, args, actor)
                 record_request(db, tool, args, receipt)
+            if tool == "write_entries":
+                return receipt  # The saved batch includes its final review alert.
             if tool in CONCEPT_ACTIONS:
                 subject_field = "entry_ip" if tool == "move_entry" else "concept_ip"
                 receipt.setdefault(subject_field, args[subject_field])
             if tool not in BOARD_WRITES and (reminder := _reviews(db)):
                 receipt["pending_reviews_reminder"] = reminder
             return receipt
+
+    def _apply_write(self, db: sqlite3.Connection, tool: str, args: dict, actor: str) -> dict:
+        action = WRITE_ACTIONS[tool]
+        if tool in BOARD_WRITES:
+            receipt, audit = self._write_board(db, tool, args, actor), True
+        else:
+            apply = self._write_entry if tool in ENTRY_ACTIONS else self._manage_concept
+            receipt, audit = apply(db, {**args, "action": action})
+        if audit:
+            if tool in ("create_entry", "update_entry", "delete_entry"):
+                db.execute(
+                    """INSERT OR IGNORE INTO diary_page_changes(page, entry_ip)
+                       SELECT page, ? FROM diary_pages WHERE closed_at IS NULL""", (args["entry_ip"],),
+                )
+            append_audit(db, actor, tool, action, receipt)
+        return receipt
+
+    def _write_entries(self, db: sqlite3.Connection, operations: list[dict], actor: str) -> dict:
+        outcomes, concepts, affected = [], {}, []
+        refused = 0
+        for operation in operations:
+            args = operation.copy()
+            tool = args.pop("tool")
+            outcome = {"tool": tool, "entry_ip": args["entry_ip"]}
+            outcomes.append(outcome)
+            db.execute("SAVEPOINT entry_operation")
+            try:
+                validate_tool_args(tool, args)
+                receipt = self._apply_write(db, tool, args, actor)
+            except codes.CoglibError as exc:
+                db.execute("ROLLBACK TO entry_operation")
+                outcome["error"] = exc.to_payload()
+                refused = 1
+                break
+            finally:
+                db.execute("RELEASE entry_operation")
+            outcome["revision"] = receipt["revision"]
+            for concept in receipt["concepts"]:
+                concepts[concept["concept_ip"]] = concept
+            affected.extend(receipt["affected_references"])
+        result = {
+            "written": len(outcomes) - refused, "refused": refused, "skipped": len(operations) - len(outcomes),
+            "outcomes": outcomes, "concepts": list(concepts.values()), "affected_references": affected,
+        }
+        if reminder := _reviews(db):
+            result["pending_reviews_reminder"] = reminder
+        return result
 
     def _write_board(self, db: sqlite3.Connection, tool: str, args: dict, actor: str) -> dict:
         if tool == "set_goal":
@@ -1007,6 +1079,19 @@ class LibraryEngine:
             result["lost_related_concepts"] = _related(db, concept_id)
             db.execute("DELETE FROM families WHERE object_id = ?", (concept_id,))
             touched, focal = set(), []
+        elif action in ("relate", "unrelate"):
+            ips = {"concept_ip": args["concept_ip"], "other_concept_ip": args["other_concept_ip"]}
+            if ips["concept_ip"] == ips["other_concept_ip"]:
+                raise error(codes.SAME_CONCEPT, **ips)
+            focal = [_concept(db, ip)["object_id"] for ip in ips.values()]
+            if action == "relate":
+                if not _link(db, *focal, revision + 1):
+                    raise error(codes.CONCEPTS_ALREADY_RELATED, **ips)
+            elif not db.execute("DELETE FROM concept_relations WHERE a_object_id = ? AND b_object_id = ?",
+                                sorted(focal)).rowcount:
+                raise error(codes.CONCEPTS_NOT_RELATED, **ips)
+            result.update(ips)
+            touched = focal
         else:
             details, touched, focal, changed = _relocate(db, args, revision + 1)
             result.update(details)

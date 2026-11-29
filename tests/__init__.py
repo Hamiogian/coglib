@@ -259,11 +259,12 @@ class DaemonTestCase(IsolatedTestCase):
         self.addCleanup(self.finish_process, process)
         return process
 
-    def mcp(self, *, framed=False, result_channel="both"):
+    def mcp(self, *, framed=False, result_channel="both", part_bytes=None):
         # Most assertions inspect structuredContent; the default text channel has its own test.
         channel = [] if result_channel is None else ["--result-channel", result_channel]
+        size = [] if part_bytes is None else ["--part-bytes", str(part_bytes)]
         process = self.spawn(
-            [str(MCP), "--workspace", str(self.workspace), *channel],
+            [str(MCP), "--workspace", str(self.workspace), *channel, *size],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         return MCPProcess(process, framed)

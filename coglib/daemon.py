@@ -24,7 +24,7 @@ from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from . import contract, errors, store
-from .engine import WRITE_ACTIONS, LibraryEngine
+from .engine import DEFAULT_PART_BYTES, WRITE_ACTIONS, LibraryEngine
 from .registry import Registry
 
 _LOG = logging.getLogger(__name__)
@@ -183,9 +183,10 @@ class DaemonClient:
             self.session_id = self.request("hello")["session_id"]
         return self.session_id
 
-    def call_tool(self, name: str, arguments: dict) -> dict:
+    def call_tool(self, name: str, arguments: dict, *, part_bytes: int = DEFAULT_PART_BYTES) -> dict:
         self.hello()
-        return self.request("tool_call", name=name, arguments=arguments)
+        options = {"part_bytes": part_bytes} if name == "view_index" and part_bytes != DEFAULT_PART_BYTES else {}
+        return self.request("tool_call", name=name, arguments=arguments, **options)
 
 
 def daemon_health(workspace: Path, socket_path: Path | None = None, timeout: float = 0.25) -> dict | None:
@@ -444,7 +445,7 @@ class WorkspaceDaemon:
         with self._binding_lock:
             return {session_id for session_id in self.online_sessions if self._is_live(session_id)}
 
-    def tool(self, session_id: str, name: str, arguments: dict) -> dict:
+    def tool(self, session_id: str, name: str, arguments: dict, *, part_bytes: int = DEFAULT_PART_BYTES) -> dict:
         args = contract.validate_tool_args(name, arguments)
         if name == "coglib_guide":
             return contract.build_guide_payload()
@@ -468,6 +469,8 @@ class WorkspaceDaemon:
                 return self.registry.rename_library(library_id, **args, actor=session_id)
             if name in WRITE_ACTIONS:
                 return self._engine(library_id).mutate(name, args, actor=session_id)
+            if name == "view_index":
+                return self._engine(library_id).view_index(**args, part_bytes=part_bytes)
             return getattr(self._engine(library_id), name)(**args)
 
     def _decide(self, request_id: str, approve: bool) -> dict:

@@ -4,7 +4,6 @@ from copy import deepcopy
 import json
 from textwrap import dedent
 import unittest
-from unittest.mock import patch
 
 from coglib import contract, render
 from coglib.render import render_tool_result
@@ -136,7 +135,7 @@ class RenderTests(unittest.TestCase):
         }
         expected = dedent(f"""\
             <coglib:beliefs view="index" library="知衡" id="L-1">
-            # Cognitive library 知衡 — 3 concepts: 2 expanded, 1 folded
+            # Cognitive library 知衡 — {RENDER_TEXTS["index_heading_counts"].format(total=3, expanded=2, folded=1)}
 
             {{alert}}
 
@@ -184,8 +183,7 @@ class RenderTests(unittest.TestCase):
         goal_block = contract.BOARD_TEXTS["index_goal"].format(goal=goal)
         payload = {**EMPTY_BOARDS, "library_id": "L-1", "goal": goal, "concepts": [], "pending_reviews": [BLACK]}
         # Leave room for the goal's heading alone at the end of part 1.
-        with patch.object(render, "_INDEX_PART_BYTES", len(heading.encode()) + 50):
-            parts = render.index_parts(payload)
+        parts = render.index_parts(payload, len(heading.encode()) + 50)
         self.assertEqual(parts[0], heading)
         self.assertEqual(parts[1], goal_block)
         self.assertTrue(parts[2].startswith(contract.BOARD_TEXTS["index_diary_empty"]))
@@ -266,9 +264,9 @@ class RenderTests(unittest.TestCase):
         self.assertIn("concept A — 方法论\n</coglib:beliefs>", rendered)
 
     def test_search_entries_empty(self):
-        self.assert_render("search_entries", {"results": [], "concepts": [], "cursor": None}, dedent("""\
+        self.assert_render("search_entries", {"results": [], "concepts": [], "cursor": None}, dedent(f"""\
             <coglib:beliefs view="search" results="0">
-            No matching entries.
+            {RENDER_TEXTS["search_empty"].format()}
             </coglib:beliefs>"""))
 
     def test_search_entries_fragments_concepts_and_cursor(self):

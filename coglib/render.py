@@ -3,8 +3,8 @@
 import json
 import re
 
-from .contract import BOARD_TEXTS, RENDER_TEXTS, REQUIREMENTS, format_kb
-from .engine import BOARD_WRITES, CONCEPT_ACTIONS, ENTRY_ACTIONS
+from .contract import BOARD_TEXTS, CONCEPT_CAPACITY, RENDER_TEXTS, REQUIREMENTS, format_kb
+from .engine import BOARD_WRITES, CONCEPT_ACTIONS, DEFAULT_PART_BYTES, ENTRY_ACTIONS
 
 
 def _attr(value: str) -> str:
@@ -115,7 +115,9 @@ def _render_error(result: dict) -> str:
     return "\n".join(lines)
 
 
-def _entries_label(count: int) -> str:
+def _entries_label(count: int, *, heading: bool = False) -> str:
+    if heading and count >= CONCEPT_CAPACITY:
+        return RENDER_TEXTS["belief_count_most"].format(count=count)
     if count == 1:
         return RENDER_TEXTS["belief_count_one"]
     return RENDER_TEXTS["belief_count"].format(count=count)
@@ -123,14 +125,14 @@ def _entries_label(count: int) -> str:
 
 def _folded_concept(concept: dict) -> str:
     return (
-        f"- {concept['concept_ip']} — {concept['name']} ({_entries_label(concept['entry_count'])}): "
+        f"- {concept['concept_ip']} — {concept['name']} ({_entries_label(concept['entry_count'], heading=True)}): "
         f"{concept['understanding']}"
     )
 
 
 def _expanded_concept_units(concept: dict) -> list[str]:
     lines = [
-        f"## {concept['concept_ip']} — {concept['name']} ({_entries_label(concept['entry_count'])})",
+        f"## {concept['concept_ip']} — {concept['name']} ({_entries_label(concept['entry_count'], heading=True)})",
         f"understanding: {concept['understanding']}",
     ]
     if related := _related_line(concept.get("related_concepts")):
@@ -151,7 +153,6 @@ def _library_label(result: dict) -> tuple[str, str]:
     return library_id, name if name is not None else "unnamed"
 
 
-_INDEX_PART_BYTES = 8192
 _DIARY_NEAR_LIMIT_BYTES = 1024  # the buffer is all but used up: the firm tone starts here
 
 
@@ -169,7 +170,7 @@ def _diary_notice(diary: dict, *, in_index: bool = False) -> str | None:
                                    fallback=format_kb(diary["fallback_bytes"]))
 
 
-def index_parts(result: dict) -> list[str]:
+def index_parts(result: dict, part_bytes: int | None = DEFAULT_PART_BYTES) -> list[str]:
     """Pack the rendered body, counting separators and continuation headings within the budget."""
     parts = []
     chunks = []
@@ -178,7 +179,7 @@ def index_parts(result: dict) -> list[str]:
     def append(unit: str, separator: str = "\n\n", continued: str = "") -> None:
         nonlocal used
         size = len(unit.encode("utf-8"))
-        if chunks and used + len(separator) + size > _INDEX_PART_BYTES:
+        if chunks and part_bytes is not None and used + len(separator) + size > part_bytes:
             parts.append("".join(chunks))
             chunks.clear()
             used = 0
@@ -192,7 +193,9 @@ def index_parts(result: dict) -> list[str]:
     expanded = [concept for concept in concepts if "entries" in concept]
     folded = [concept for concept in concepts if "entries" not in concept]
     if concepts:
-        heading += f" — {len(concepts)} concepts: {len(expanded)} expanded, {len(folded)} folded"
+        heading += " — " + RENDER_TEXTS["index_heading_counts"].format(
+            total=len(concepts), expanded=len(expanded), folded=len(folded),
+        )
     append(_with_review_alert(heading, result.get("pending_reviews")))
     goal_key = "index_goal" if result["goal"] else "index_goal_empty"
     append(BOARD_TEXTS[goal_key].format(goal=result["goal"]))
@@ -213,7 +216,7 @@ def index_parts(result: dict) -> list[str]:
     for concept in expanded:
         units = _expanded_concept_units(concept)
         whole = "\n".join(units)
-        if len(whole.encode("utf-8")) <= _INDEX_PART_BYTES:
+        if part_bytes is None or len(whole.encode("utf-8")) <= part_bytes:
             append(whole)
         else:
             append(units[0])
@@ -235,7 +238,7 @@ def _render_view_index(result: dict) -> str:
         part_attr = f' part="{result["part"]}/{result["total_parts"]}"'
         body = result["body"]
     else:
-        body, = index_parts(result)
+        body, = index_parts(result, part_bytes=None)
     text = (
         f'<coglib:beliefs view="index" library="{_attr(name)}" id="{_attr(library_id)}"{part_attr}>\n'
         f"{body}\n</coglib:beliefs>"
@@ -291,20 +294,23 @@ def _receipt_concept_lines(tool_name: str, result: dict) -> list[str]:
     concepts = result.get("concepts") or []
     lines = _concept_lines(concepts)
     if tool_name == "create_entry":
-        receiving_ip = result["entry_ip"].partition("-")[0]
+        receiving_ips = {result["entry_ip"].partition("-")[0]}
+    elif tool_name == "write_entries":
+        receiving_ips = {item["entry_ip"].partition("-")[0] for item in result["outcomes"]
+                         if item["tool"] == "create_entry" and "error" not in item}
     elif tool_name in ("move_entry", "merge_concept") and result.get("address_mappings"):
         # All entries in a move or merge share a destination concept.
         mapping = result["address_mappings"][0]
         receiving_ip = mapping["to"].partition("-")[0]
         if receiving_ip == mapping["from"].partition("-")[0]:
             return lines
+        receiving_ips = {receiving_ip}
     else:
         return lines
     for concept in concepts:
         count = concept.get("entry_count", 0)
-        if concept["concept_ip"] == receiving_ip and count >= RENDER_TEXTS["still_one_thing_from"]:
-            lines.append(RENDER_TEXTS["still_one_thing"].format(concept_ip=receiving_ip, count=count))
-            break
+        if concept["concept_ip"] in receiving_ips and count >= RENDER_TEXTS["still_one_thing_from"]:
+            lines.append(RENDER_TEXTS["still_one_thing"].format(concept_ip=concept["concept_ip"], count=count))
     return lines
 
 
@@ -345,7 +351,7 @@ def _render_search_entries(result: dict) -> str:
     has_more = ' has_more="true"' if cursor is not None else ""
     lines = [f'<coglib:beliefs view="search" results="{len(results)}"{has_more}>']
     if not results:
-        lines.append("No matching entries.")
+        lines.append(RENDER_TEXTS["search_empty"].format())
     for idx, item in enumerate(results, start=1):
         if idx > 1:
             lines.append("")
@@ -433,8 +439,12 @@ def _append_affected_references(lines: list[str], result: dict) -> None:
             lines.append(f"- {', '.join(entries)} <- @{target} ({_REVIEW_LABELS[level]})")
 
 
+def _entry_receipt_heading(tool_name: str, result: dict) -> str:
+    return f"{tool_name} {result['entry_ip']} done (revision r{result['revision']})"
+
+
 def _render_entry_receipt(tool_name: str, result: dict) -> str:
-    lines = [f"{tool_name} {result['entry_ip']} done (revision r{result['revision']})"]
+    lines = [_entry_receipt_heading(tool_name, result)]
     if lengths := result.get("field_lengths"):
         limits = REQUIREMENTS["writing_and_concept_rules"]["rewrite_length_preflight"]["limits_in_unicode_code_points"]
         near_limit = [
@@ -456,7 +466,10 @@ def _render_entry_receipt(tool_name: str, result: dict) -> str:
 
 def _render_concept_receipt(tool_name: str, result: dict) -> str:
     subject = result.get("entry_ip") if tool_name == "move_entry" else result.get("concept_ip")
-    lines = [f"{tool_name} {subject} done (revision r{result['revision']})"]
+    if tool_name in ("relate_concepts", "unrelate_concepts"):
+        lines = [RENDER_TEXTS[tool_name + "_receipt"].format(**result)]
+    else:
+        lines = [f"{tool_name} {subject} done (revision r{result['revision']})"]
     if mappings := result.get("address_mappings"):
         addresses = ", ".join(f"{mapping['from']} -> {mapping['to']}" for mapping in mappings)
         lines.append(f"addresses: {addresses}")
@@ -481,7 +494,23 @@ def _render_concept_receipt(tool_name: str, result: dict) -> str:
     return _with_write_review_alert("\n".join(lines), result)
 
 
+def _render_write_entries(result: dict) -> str:
+    lines = [RENDER_TEXTS["write_entries_summary"].format(**result)]
+    for number, item in enumerate(result["outcomes"], 1):
+        if "error" in item:
+            details = _render_error(item["error"]).split("\n")
+            lines.append(f"#{number} " + details[0])
+            lines.extend("  " + line for line in details[1:])
+            skipped = ", ".join(f"#{n}" for n in range(number + 1, number + result["skipped"] + 1))
+            lines.append(RENDER_TEXTS["write_entries_stopped"].format(number=number, skipped=skipped))
+        else:
+            lines.append(f"#{number} " + _entry_receipt_heading(item["tool"], item))
+    lines.extend(_receipt_concept_lines("write_entries", result))
+    return _with_write_review_alert("\n".join(lines), result)
+
+
 _RENDERERS = {
+    "write_entries": _render_write_entries,
     "list_reviews": lambda result: _render_review_alert(result.get("pending_reviews") or []) or "No pending reviews.",
     "view_index": _render_view_index,
     "read_diary": _render_read_diary,

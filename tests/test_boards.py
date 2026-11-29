@@ -18,6 +18,12 @@ RENDER_TEXTS = CONTRACT["render_texts"]
 REASONS = CONTRACT["error_contract"]["invalid_argument_reasons"]
 
 
+def index_heading(expanded, folded):
+    return "# Cognitive library Acceptance — " + RENDER_TEXTS["index_heading_counts"].format(
+        total=expanded + folded, expanded=expanded, folded=folded,
+    )
+
+
 class BoardTests(EngineTestCase):
     def write(self, text, **extra):
         return self.engine.mutate("write_diary", {"text": text, **extra})
@@ -210,7 +216,7 @@ class BoardTests(EngineTestCase):
         self.assertEqual(len((prefix + line).encode()), 8192)
         diary_heading = TEXTS["index_diary_heading"]
         self.assert_index_parts([
-            "\n\n".join(("# Cognitive library Acceptance — 1 concepts: 1 expanded, 0 folded",
+            "\n\n".join((index_heading(1, 0),
                          TEXTS["index_goal_empty"], diary_heading + "\nstart")),
             prefix + line,
             prefix + "尾\r\n\n" + f"\n\n## A — A ({RENDER_TEXTS['belief_count'].format(count=0)})\n"
@@ -241,7 +247,7 @@ class BoardTests(EngineTestCase):
         for number in range(1, 4):
             self.create(f"A-{number}", belief=belief)
             entry_lines.append(f"- A-{number} [medium]: {belief}")
-        heading = "# Cognitive library Acceptance — 2 concepts: 1 expanded, 1 folded"
+        heading = index_heading(1, 1)
         diary = TEXTS["index_diary_heading"] + "\n" + line
         first = "\n\n".join((heading, TEXTS["index_goal_empty"], diary))
         folded = (
@@ -272,7 +278,7 @@ class BoardTests(EngineTestCase):
         self.write(line)
         folded = [f"- {ip} — {ip} ({RENDER_TEXTS['belief_count'].format(count=0)}): {topic}" for ip in "EDCBA"]
         self.assert_index_parts([
-            "\n\n".join(("# Cognitive library Acceptance — 5 concepts: 0 expanded, 5 folded",
+            "\n\n".join((index_heading(0, 5),
                          TEXTS["index_goal_empty"],
                          TEXTS["index_diary_heading"] + "\n" + line)),
             "\n".join(("## Folded concepts (read with query_concept or search_entries)", *folded[:4])),

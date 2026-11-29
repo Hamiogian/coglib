@@ -1,6 +1,7 @@
 """Acceptance §VIII.5 and §VIII.7: contract, validation, and reference lexing."""
 
 from copy import deepcopy
+import json
 import re
 import tomllib
 
@@ -32,11 +33,15 @@ BOARD_REQUIRED = {
     "read_diary": [], "write_diary": ["text"], "edit_diary": ["old_text", "new_text"],
     "close_diary": [], "set_goal": ["text"],
 }
+CONVENIENCE_REQUIRED = {
+    "write_entries": ["operations"], "relate_concepts": ["concept_ip", "other_concept_ip"],
+    "unrelate_concepts": ["concept_ip", "other_concept_ip"],
+}
 REQUIRED = {
     "coglib_guide": [], "list_libraries": [], "bind_library": [], "rename_library": ["name"],
     "view_index": [], "query_concept": ["concept_ip"], "query_entry": ["entry_ip"], "search_entries": ["query"],
     "list_reviews": [],
-} | SPLIT_REQUIRED | BOARD_REQUIRED
+} | SPLIT_REQUIRED | BOARD_REQUIRED | CONVENIENCE_REQUIRED
 TOOLS = set(REQUIRED)
 READONLY = {"coglib_guide", "list_libraries", "view_index", "search_entries", "list_reviews", "read_diary"}
 CONTENT_READ = {"query_concept", "query_entry"}
@@ -56,10 +61,10 @@ class ContractTests(IsolatedTestCase):
             self.assertTrue(details["reason"])
         self.assertEqual(arguments, before)
 
-    def test_contract_has_twenty_five_tools_and_exact_classification_and_error_envelopes(self):
+    def test_contract_has_exact_tools_classification_and_error_envelopes(self):
         self.assertEqual(contract.SERVER_NAME, "coglib")
         self.assertEqual(contract.SERVER_VERSION, CONTRACT["version"])
-        self.assertEqual(len(CONTRACT["tools"]), 25)
+        self.assertEqual(len(CONTRACT["tools"]), 28)
         self.assertEqual(set(SCHEMAS), TOOLS)
         self.assertEqual([tool["name"] for tool in contract.TOOLS], list(SCHEMAS))
         self.assertEqual(contract.STRICTLY_READONLY_TOOLS, READONLY)
@@ -70,10 +75,10 @@ class ContractTests(IsolatedTestCase):
         self.assertEqual(contract.BOUND_TOOLS, TOOLS - contract.UNBOUND_TOOLS)
         self.assertEqual(CONTRACT["bound_tools"], [
             "rename_library", "view_index", "query_concept", "query_entry", "search_entries", "list_reviews",
-            *SPLIT_REQUIRED, *BOARD_REQUIRED,
+            *SPLIT_REQUIRED, *BOARD_REQUIRED, *CONVENIENCE_REQUIRED,
         ])
         constants = {name: value for name, value in vars(errors).items() if name.isupper()}
-        self.assertEqual(len(constants), 30)
+        self.assertEqual(len(constants), 33)
         self.assertEqual(constants, {code: code for code in CONTRACT["error_contract"]["codes"]})
         self.assertEqual(contract.ERROR_CODES, CONTRACT["error_contract"]["codes"])
         for code, message in contract.ERROR_CODES.items():
@@ -226,7 +231,8 @@ class ContractTests(IsolatedTestCase):
     def test_all_eighteen_examples_pass_both_argument_validators(self):
         self.assertEqual(len(CONTRACT["example_tool_calls"]), 18)
         self.assertEqual({example["name"] for example in CONTRACT["example_tool_calls"]},
-                         TOOLS - BOARD_REQUIRED.keys() - {"delete_concept", "readdress_concept", "list_reviews"})
+                         TOOLS - BOARD_REQUIRED.keys() - CONVENIENCE_REQUIRED.keys()
+                         - {"delete_concept", "readdress_concept", "list_reviews"})
         if Draft202012Validator is not None:
             for schema in SCHEMAS.values():
                 Draft202012Validator.check_schema(schema)
@@ -328,7 +334,9 @@ class ContractTests(IsolatedTestCase):
                     "(concept IP in uppercase letters A-Z only)")
         cases = [
             ("create_entry", {"entry_ip": "A-1", "belief": "b", "confidence": "low"}, "arguments",
-             "missing required field(s): explanation, evidence_chain"),
+             CONTRACT["error_contract"]["invalid_argument_reasons"]["missing_with_example"].format(
+                 fields="explanation, evidence_chain", example=json.dumps(CONTRACT["epistemic_example"]["arguments"],
+                                                                          ensure_ascii=False))),
             ("delete_entry", {"entry_ip": "A-1", "action": "delete"}, "arguments.action",
              "unexpected field action; this tool accepts: entry_ip, request_id"),
             ("update_entry", {"entry_ip": "A-1", "belief": "🙂" * 1001}, "arguments.belief",

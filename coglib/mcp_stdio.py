@@ -9,6 +9,7 @@ from threading import Event, Thread
 
 from . import contract, errors, render
 from .daemon import DaemonClient, canonical_workspace, ensure_daemon_running
+from .engine import DEFAULT_PART_BYTES, MIN_PART_BYTES
 
 _PROTOCOL_VERSION = "2025-11-25"
 _SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", _PROTOCOL_VERSION)
@@ -76,9 +77,10 @@ def _tool_result(tool_name: str, result: dict, is_error: bool = False, *, channe
 
 
 class _Frontend:
-    def __init__(self, workspace, result_channel: str = "text"):
+    def __init__(self, workspace, result_channel: str = "text", part_bytes: int = DEFAULT_PART_BYTES):
         self.workspace = workspace
         self.result_channel = result_channel
+        self.part_bytes = part_bytes
         self.client = None
         self.input_closed = Event()
 
@@ -106,7 +108,7 @@ class _Frontend:
                     self.client = DaemonClient(ensure_daemon_running(self.workspace))
                     if self.input_closed.is_set():
                         self.client.interrupt()
-                result = self.client.call_tool(name, args)
+                result = self.client.call_tool(name, args, part_bytes=self.part_bytes)
             return _tool_result(name, result, channel=self.result_channel)
         except errors.CoglibError as exc:
             if self.client is not None and self.client.session_id is None:
@@ -177,14 +179,18 @@ def _read_input(fd, frames, frontend):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Serve coglib MCP over stdio.")
     parser.add_argument("--workspace", default=os.environ.get("COGLIB_WORKSPACE", os.getcwd()))
+    parser.add_argument("--part-bytes", type=int, default=DEFAULT_PART_BYTES,
+                        help="UTF-8 byte budget for each view_index part (default %(default)s).")
     parser.add_argument(
         "--result-channel", choices=RESULT_CHANNELS, default=os.environ.get("COGLIB_RESULT_CHANNEL", "text"),
         help="text (default): rendered view only, which every harness shows the model; "
              "both: also structuredContent, for programmatic callers.",
     )
     args = parser.parse_args(argv)
+    if args.part_bytes < MIN_PART_BYTES:
+        parser.error("--part-bytes " + contract.INVALID_ARGUMENT_REASONS["below_minimum"].format(minimum=MIN_PART_BYTES))
     destination = sys.stdout.buffer
-    frontend = _Frontend(canonical_workspace(args.workspace), result_channel=args.result_channel)
+    frontend = _Frontend(canonical_workspace(args.workspace), result_channel=args.result_channel, part_bytes=args.part_bytes)
     frames = SimpleQueue()
     # Own a separate stream so interpreter shutdown cannot contend with a blocked stdin reader.
     Thread(target=_read_input, args=(os.dup(sys.stdin.fileno()), frames, frontend), daemon=True).start()

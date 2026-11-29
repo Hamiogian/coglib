@@ -39,6 +39,7 @@ ATTENTION_BRIEF = _CONTRACT["attention_brief"]
 ATTENTION_USAGE = _CONTRACT["attention_usage"]
 ADAPTER_TEXTS = _CONTRACT["adapter_texts"]
 _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in _CONTRACT["tools"]}
+_OPERATION_SCHEMA = _SCHEMAS["write_entries"]["properties"]["operations"]["items"]
 _JSON_TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool}
 _PATTERN_REASONS = {
     r"\S": "blank",
@@ -172,7 +173,12 @@ def _schema_problem(value, schema: dict, path: str) -> tuple[str, str] | None:
             return path, "items must be unique"
     if isinstance(value, dict):
         if missing := [name for name in schema.get("required", ()) if name not in value]:
-            return path, INVALID_ARGUMENT_REASONS["missing"].format(fields=", ".join(missing))
+            fields = ", ".join(missing)
+            if schema is _SCHEMAS["create_entry"] or (schema is _OPERATION_SCHEMA and value.get("tool") == "create_entry"):
+                return path, INVALID_ARGUMENT_REASONS["missing_with_example"].format(
+                    fields=fields, example=json.dumps(_CONTRACT["epistemic_example"]["arguments"], ensure_ascii=False),
+                )
+            return path, INVALID_ARGUMENT_REASONS["missing"].format(fields=fields)
         properties = schema.get("properties", {})
         additional = schema.get("additionalProperties", {})
         for name, item in value.items():

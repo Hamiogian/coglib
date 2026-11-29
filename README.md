@@ -1,6 +1,6 @@
 # coglib — 认知图书馆 MCP（Cognitive Library）
 
-`coglib`（v2.2.0）是为 AI 设计的跨会话**认知图谱** MCP 服务，基于纯 Python 3.12 标准库实现（零第三方运行时依赖）。每个认知库承载一个跨会话连续的认知主体：主体寄存在库中，而不在任何模型或会话中。库由 AI 亲手撰写的**概念（concept）**与**信念条目**构成，提供三层自然认知提取、由分化产生的概念关系、显式 `@IP` 认知更新反向传播与两级跨会话待复核（灰色警戒 / 黑色断链），并配套本地常驻守护进程与 WSL 后台管理 CLI。
+`coglib`（v2.2.0）是为 AI 设计的跨会话**认知图谱** MCP 服务，基于纯 Python 3.12 标准库实现（零第三方运行时依赖）。每个认知库承载一个跨会话连续的认知主体：主体寄存在库中，而不在任何模型或会话中。库由 AI 亲手撰写的**概念（concept）**与**信念条目**构成，提供三层自然认知提取、由分化或手动建立的概念关系、显式 `@IP` 认知更新反向传播与两级跨会话待复核（灰色警戒 / 黑色断链），并配套本地常驻守护进程与 WSL 后台管理 CLI。
 
 产品系统语言（契约、工具描述、报错、AUI 视图、CLI）为英文；AI 填写的内容（概念名、理解、信条等）可用任意语言。
 
@@ -8,7 +8,7 @@
 
 ## 核心特性
 
-- **概念与概念关系**：概念是认知中被识别为一体的那个东西，以 AI 自取的助记地址 `concept_ip`、自由命名的 `name`（≤ 120 码点）与整体理解 `understanding`（≤ 500 码点）表达。某一局部被认识清楚到足以独立时用 `differentiate` 分化，母子概念之间自动建立无向关系边；`merge` 时关系转接到目标，删除时关系消失并在回执列出；关系不传递，也不开放手动连边。
+- **概念与概念关系**：概念是认知中被识别为一体的那个东西，以 AI 自取的助记地址 `concept_ip`、自由命名的 `name`（≤ 120 码点）与整体理解 `understanding`（≤ 500 码点）表达。某一局部被认识清楚到足以独立时用 `differentiate` 分化，母子概念之间自动建立无向关系边；`merge` 时关系转接到目标，删除时关系消失并在回执列出；关系不传递，可用 `relate_concepts` 和 `unrelate_concepts` 建立或解除。
 - **元认知化 AUI**：工具结果默认只返回英文渲染视图（`coglib-mcp --result-channel text`），保证任何 Harness 都把视图交给模型；程序化调用方可用 `--result-channel both` 额外取得 `structuredContent`。认知读取以 `<coglib:beliefs>` 呈现，待复核以 `<coglib:review_alert>` 触发；每个工具结果都为 AI 正在处理的概念附上 `related:` 行，引导注意力流向相关概念；概念标题、折叠行与回执中的概念行都显示信念条数。新增、移入或合并条目后，若接收条目的概念已有 8 条及以上信念，回执会提示重新审视这些信念是否仍属同一个概念。每个概念最多容纳 10 条信念，超出时返回 `CONCEPT_FULL`。
 - **注意力特权由 Harness 适配承担**：`initialize_instructions` 只保留简短的契约说明；完整的主体关系、写入时机与概念图谱说明作为单一来源的 attention brief，由 `coglib-admin brief <library_id>` 输出，供各 Harness 适配（如 Codex hooks）在绑定、压缩与恢复后注入。
 - **主体连续性与人工审批换绑**：同一认知库任一时刻仅绑定一个活跃会话；旧会话离线后归属仍持久保留，不同会话请求接续已有认知库立即返回 `pending_approval`，需由用户在 WSL 终端执行 `coglib-admin requests` 审批 `yes`/`no`，批准后原子切绑并即时吊销旧会话（`SESSION_REBOUND`）。
@@ -38,6 +38,7 @@
 | `search_entries` | `query` | `mode`、`concept_ip`、`entry_ip`、`cursor`、`limit` |
 | `create_entry` | `entry_ip`、`belief`、`confidence`、`explanation`、`evidence_chain` | `request_id` |
 | `update_entry` | `entry_ip`，以及 `belief`、`confidence`、`explanation`、`evidence_chain` 中至少一项 | `request_id` |
+| `write_entries` | `operations`（1 至 10 项，按顺序创建或更新，遇拒即停，前面成功的写入保留） | `request_id` |
 | `delete_entry` | `entry_ip` | `request_id` |
 | `ack_review` | `entry_ip` | `target_ip`、`request_id` |
 | `create_concept` | `concept_ip`、`name`、`understanding` | `request_id` |
@@ -47,6 +48,7 @@
 | `move_entry` | `entry_ip`、`target_concept_ip` | `target_entry_number`、`request_id` |
 | `differentiate_concept` | `concept_ip`、`new_concept_ip`、`name`、`understanding`、`entry_ips` | `entry_number_map`、`request_id` |
 | `merge_concept` | `concept_ip`、`target_concept_ip` | `entry_number_map`、`request_id` |
+| `relate_concepts` / `unrelate_concepts` | `concept_ip`、`other_concept_ip` | `request_id` |
 | `read_diary` | — | `from_line` |
 | `write_diary` | `text` | `request_id` |
 | `edit_diary` | `old_text`、`new_text` | `request_id` |
@@ -89,6 +91,13 @@ uv tool install --editable .
 ```
 
 首次由 MCP 客户端调用时，`coglib-mcp` 会自动在后台拉起常驻守护进程，无需手动启停。
+
+`--part-bytes N` 指定 `view_index` 每部分的目标字节数（默认 8192，最小 2048）。`read_diary` 每页仍按 8192 字节划分。Codex 和 agy 的适配层分别以 36000 和 8192 注册；已有的自定义注册可在启动参数中设置对应数值。Claude Code 使用用户级 MCP 注册，项目安装器保留该注册，新建用户级注册的命令如下：
+
+```bash
+claude mcp add --scope user --transport stdio coglib -- \
+  /path/to/coglib/coglib/bin/coglib-mcp --workspace /path/to/your/workspace --part-bytes 45000
+```
 
 ### 3. WSL 后台日常维护（`coglib-admin`）
 

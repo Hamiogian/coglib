@@ -59,7 +59,7 @@ class MCPEndToEndTests(DaemonTestCase):
         self.assertEqual(frontend.call("ping"), {})
         tools = frontend.call("tools/list")["tools"]
         readonly = {"coglib_guide", "list_libraries", "view_index", "search_entries", "list_reviews", "read_diary"}
-        self.assertEqual(len(tools), 25)
+        self.assertEqual(len(tools), len(CONTRACT["tools"]))
         self.assertEqual({tool["name"] for tool in tools if tool.get("annotations", {}).get("readOnlyHint") is True},
                          readonly)
         expected = {
@@ -119,6 +119,28 @@ class MCPEndToEndTests(DaemonTestCase):
 
     def test_content_length_json(self):
         self.exercise_stdio(framed=True)
+
+    def test_part_bytes_through_stdio_with_fixed_diary_pages(self):
+        lines = [str(n) * 1800 for n in range(6)]
+        for size, expected_parts in ((2048, 6), (None, 2), (36000, 1)):
+            with self.subTest(part_bytes=size):
+                frontend = self.mcp(part_bytes=size)
+                self.assert_tool(frontend, "bind_library", {})
+                for line in lines:
+                    self.assert_tool(frontend, "write_diary", {"text": line})
+                diary = self.assert_tool(frontend, "read_diary", {})
+                self.assertEqual(diary["lines"], lines[:4])
+                self.assertEqual(diary["next_line"], 5)
+                page = self.assert_tool(frontend, "view_index", {})
+                self.assertEqual(page.get("total_parts", 1), expected_parts)
+                text = render.render_tool_result("view_index", page)
+                for number in range(2, expected_parts + 1):
+                    page = self.assert_tool(frontend, "view_index", {"cursor": page["cursor"]})
+                    self.assertEqual(page["part"], number)
+                    text += render.render_tool_result("view_index", page)
+                self.assertFalse(page.get("cursor"))
+                for line in lines:
+                    self.assertEqual(text.count(line), 1)
 
     def test_rename_updates_subject_identity_and_replays_the_original_receipt_after_handoff(self):
         frontend = self.mcp()
