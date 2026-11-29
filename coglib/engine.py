@@ -628,7 +628,7 @@ def _relocate(db: sqlite3.Connection, args: dict, revision: int) -> tuple[dict, 
         projected_count += sum(row["object_id"] not in moved_ids for row in existing)
     _preflight_destinations(db, destination, moving, numbers, new_concept)
     if projected_count > CONCEPT_CAPACITY:
-        raise error(codes.CONCEPT_FULL, concept_ip=destination, entry_count=entry_count)
+        raise error(codes.CONCEPT_FULL, concept_ip=destination)
 
     mapping = {}
     for row in moving:
@@ -949,7 +949,7 @@ class LibraryEngine:
             concept_id = _concept(db, concept_ip)["object_id"]
             entries = _concept_entries(db, concept_id)
             if len(entries) >= CONCEPT_CAPACITY:
-                raise error(codes.CONCEPT_FULL, concept_ip=concept_ip, entry_count=len(entries))
+                raise error(codes.CONCEPT_FULL, concept_ip=concept_ip)
             unavailable = {row["entry_ip"] for row in entries}
             if entry_ip in unavailable:
                 unavailable.update(_black_ips(db, concept_ip))

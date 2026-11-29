@@ -307,7 +307,7 @@ class RelocationTests(EngineTestCase):
         for n in range(1, 11):
             self.create(f"B-{n}")
         before = self.persisted_state()
-        details = {"concept_ip": "B", "entry_count": 10}
+        details = {"concept_ip": "B"}
         self.assertEqual(self.assert_error("CONCEPT_FULL", self.engine.manage_concept, "move_entry",
                                            entry_ip="A-11", target_concept_ip="B"), details)
         self.assertEqual(self.assert_error("CONCEPT_FULL", self.engine.manage_concept, "merge",
@@ -318,7 +318,7 @@ class RelocationTests(EngineTestCase):
         self.create("A-12")
         before = self.persisted_state()
         self.assertEqual(self.assert_error("CONCEPT_FULL", self.engine.manage_concept, "merge",
-                                           concept_ip="A", target_concept_ip="B"), {"concept_ip": "B", "entry_count": 9})
+                                           concept_ip="A", target_concept_ip="B"), {"concept_ip": "B"})
         self.assertEqual(self.persisted_state(), before)
 
     def test_rewrites_original_spans_keep_dead_links_and_are_silent_for_other_entries(self):

@@ -46,7 +46,7 @@ class EntryAndIndexTests(EngineTestCase):
         self.assertNotIn("belief_count_most", CONTRACT["render_texts"])
         before = self.persisted_state()
         self.assertEqual(self.assert_error("CONCEPT_FULL", self.create, "FRUIT-3"),
-                         {"concept_ip": "FRUIT", "entry_count": 10})
+                         {"concept_ip": "FRUIT"})
         self.assertEqual(self.persisted_state(), before)
         family = self.engine.query_concept("FRUIT")
         for tool, payload, expected_line in (
