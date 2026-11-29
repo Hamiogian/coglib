@@ -16,6 +16,7 @@ SERVER_NAME = _CONTRACT["server_name"]
 SERVER_VERSION = _CONTRACT["version"]
 INITIALIZE_INSTRUCTIONS = _CONTRACT["initialize_instructions"]
 GUIDE_MANUAL = _CONTRACT["guide_manual"]
+RENDER_TEXTS = _CONTRACT["render_texts"]
 STRICTLY_READONLY_TOOLS = frozenset(_CONTRACT["strictly_readonly_tools"])
 CONTENT_READ_TOOLS = frozenset(_CONTRACT["content_read_tools"])
 UNBOUND_TOOLS = frozenset(_CONTRACT["unbound_tools"])

@@ -7,8 +7,10 @@ import unittest
 
 from coglib import contract
 from coglib.render import render_tool_result
+from tests import CONTRACT
 
 
+RENDER_TEXTS = CONTRACT["render_texts"]
 BLACK = {
     "entry_ip": "A-1", "fields": ["belief", "explanation"], "target_ip": "OLD-1",
     "event": "deleted", "level": "black",
@@ -125,22 +127,22 @@ class RenderTests(unittest.TestCase):
             "library_id": "L-1", "library_name": "知衡", "concepts": [folded, expanded, empty],
             "pending_reviews": [BLACK],
         }
-        expected = dedent("""\
+        expected = dedent(f"""\
             <coglib:beliefs view="index" library="知衡" id="L-1">
             # Cognitive library 知衡 — 3 concepts: 2 expanded, 1 folded
 
-            ## A — 方法论 (2/10 entries)
+            ## A — 方法论 ({RENDER_TEXTS["belief_count"].format(count=2)})
             understanding: 方法
             related: B (样本), Z (Other)
             - A-1 [high] [pending review]: 记录反例
             - A-2 [low]: 补充样本
 
-            ## Z — Other (0/10 entries)
+            ## Z — Other ({RENDER_TEXTS["belief_count"].format(count=0)})
             understanding: 其他
-            (no entries)
+            {RENDER_TEXTS["no_beliefs"]}
 
             ## Folded concepts (read with query_concept or search_entries)
-            - B — 样本 (1/10): 样本库
+            - B — 样本 ({RENDER_TEXTS["belief_count_one"]}): 样本库
             </coglib:beliefs>
 
             """) + BLACK_ALERT
@@ -183,9 +185,9 @@ class RenderTests(unittest.TestCase):
                          "has_pending_reviews": False}],
             "pending_reviews": [GREY],
         }
-        self.assert_render("query_concept", concept, dedent("""\
+        self.assert_render("query_concept", concept, dedent(f"""\
             <coglib:beliefs view="concept" concept="A">
-            ## A — Method (1/10 entries)
+            ## A — Method ({RENDER_TEXTS["belief_count_one"]})
             understanding: How I test claims.
             related: B (样本)
             - A-1 [medium]: Look for counterexamples.
@@ -194,11 +196,11 @@ class RenderTests(unittest.TestCase):
             <coglib:review_alert black="0" grey="1">
             """) + GREY_LINE + "\n</coglib:review_alert>")
         empty = concept | {"entry_count": 0, "entries": [], "related_concepts": [], "pending_reviews": []}
-        self.assert_render("query_concept", empty, dedent("""\
+        self.assert_render("query_concept", empty, dedent(f"""\
             <coglib:beliefs view="concept" concept="A">
-            ## A — Method (0/10 entries)
+            ## A — Method ({RENDER_TEXTS["belief_count"].format(count=0)})
             understanding: How I test claims.
-            (no entries)
+            {RENDER_TEXTS["no_beliefs"]}
             </coglib:beliefs>"""))
 
     def test_query_entry_preserves_prose_references_and_focal_concept(self):
@@ -284,7 +286,7 @@ class RenderTests(unittest.TestCase):
         rendered = render_tool_result("coglib_guide", payload)
         arguments = json.dumps(payload["epistemic_example"]["arguments"], ensure_ascii=False, indent=2)
         self.assertEqual(rendered, "\n\n".join([
-            "# coglib guide (v2.1.0)", payload["initialize_instructions"], payload["guide_manual"],
+            f"# coglib guide (v{CONTRACT['version']})", CONTRACT["initialize_instructions"], CONTRACT["guide_manual"],
             f"## Layered write example ({payload['epistemic_example']['context']})\ntool: create_entry\n{arguments}",
         ]))
 
@@ -347,7 +349,7 @@ class RenderTests(unittest.TestCase):
             downstream entries affected:
             - F-1 <- @A-1 (co-deleted)
             kept fields (explanation, evidence_chain): Check them.
-            concept A — Method (3/10 entries)
+            concept A — Method ({RENDER_TEXTS["belief_count"].format(count=3)})
               related: B (样本)
 
             <coglib:review_alert black="1" grey="1">
@@ -402,7 +404,7 @@ class RenderTests(unittest.TestCase):
         self.assert_render("delete_entry", {
             "entry_ip": "A-1", "status": "delete", "revision": 4, "affected_references": [],
             "concepts": [{"concept_ip": "A", "name": "Method", "entry_count": 0, "related_concepts": []}], "pending_reviews_reminder": [],
-        }, "delete_entry A-1 done (revision r4)\nconcept A — Method (0/10 entries)")
+        }, f"delete_entry A-1 done (revision r4)\nconcept A — Method ({RENDER_TEXTS['belief_count'].format(count=0)})")
 
     def test_move_entry_receipt(self):
         receipt = deepcopy(contract._CONTRACT["auto_rewrite_notice_example"]) | {
@@ -415,7 +417,44 @@ class RenderTests(unittest.TestCase):
             references rewritten in other entries:
             - SUMMARY-2 (explanation): @FRUIT-1 -> @VALIDATION-3 (×1)
             {receipt["auto_rewrite_notice"]}
-            concept VALIDATION — Validation (10/10 entries, full)"""))
+            concept VALIDATION — Validation ({RENDER_TEXTS["belief_count"].format(count=10)})
+            {RENDER_TEXTS["still_one_thing"].format(concept_ip="VALIDATION", count=10)}"""))
+
+    def test_receiving_concept_prompt_threshold_and_review_order(self):
+        move = {"from": "B-1", "to": "A-1"}
+        merge = [move, {"from": "B-2", "to": "A-2"}]
+        for count in (7, 8, 10):
+            prompt = RENDER_TEXTS["still_one_thing"].format(concept_ip="A", count=count)
+            concept = {"concept_ip": "A", "name": "Method", "entry_count": count, "related_concepts": RELATED[:1]}
+            receipt = {"revision": 5, "concepts": [concept], "pending_reviews_reminder": [BLACK]}
+            for tool, subject in (
+                ("create_entry", {"entry_ip": "A-1"}),
+                ("move_entry", {"entry_ip": "B-1", "address_mappings": [move]}),
+                ("merge_concept", {"concept_ip": "B", "address_mappings": merge}),
+            ):
+                with self.subTest(tool=tool, count=count):
+                    text = render_tool_result(tool, receipt | subject)
+                    if count == 7:
+                        self.assertNotIn(prompt, text)
+                    else:
+                        self.assertEqual(text.splitlines().count(prompt), 1)
+                        self.assertTrue(text.endswith(f"  related: B (样本)\n{prompt}\n\n{BLACK_ALERT}"))
+
+    def test_other_writes_and_relocations_without_incoming_entries_omit_prompt(self):
+        concept = {"concept_ip": "A", "name": "Method", "entry_count": 8}
+        receipt = {"revision": 5, "concepts": [concept]}
+        prompt = RENDER_TEXTS["still_one_thing"].format(concept_ip="A", count=8)
+        for tool, subject in (
+            ("update_entry", {"entry_ip": "A-1"}),
+            ("delete_entry", {"entry_ip": "A-1"}),
+            ("update_concept", {"concept_ip": "A"}),
+            ("differentiate_concept", {"concept_ip": "B", "address_mappings": [{"from": "B-1", "to": "A-1"}]}),
+            ("move_entry", {"entry_ip": "A-1", "address_mappings": []}),
+            ("move_entry", {"entry_ip": "A-1", "address_mappings": [{"from": "A-1", "to": "A-2"}]}),
+            ("merge_concept", {"concept_ip": "B", "address_mappings": []}),
+        ):
+            with self.subTest(tool=tool, subject=subject):
+                self.assertNotIn(prompt, render_tool_result(tool, receipt | subject))
 
     def test_differentiate_concept_receipt_with_links_and_hints(self):
         receipt = {
@@ -488,8 +527,8 @@ class RenderTests(unittest.TestCase):
 
     def test_concept_full_error_carries_capacity_and_guidance(self):
         payload = contract.error("CONCEPT_FULL", concept_ip="A", entry_count=10).to_payload()
-        self.assert_render("create_entry", payload, dedent("""\
-            [error CONCEPT_FULL] This would put more than 10 live entries in the concept, the limit. Make room first: fold a belief into an existing entry with update_entry, delete an entry that no longer holds, or, if part of the concept now stands on its own, differentiate_concept that part.
+        self.assert_render("create_entry", payload, dedent(f"""\
+            [error CONCEPT_FULL] {CONTRACT["error_contract"]["codes"]["CONCEPT_FULL"]}
             - concept_ip: A
             - entry_count: 10"""), is_error=True)
 

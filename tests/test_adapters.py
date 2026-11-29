@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from coglib import adapter, contract
 from coglib.contract import ADAPTER_TEXTS
-from tests import ADMIN, DaemonTestCase, IsolatedTestCase, PROCESS_TIMEOUT, ROOT
+from tests import ADMIN, CONTRACT, DaemonTestCase, IsolatedTestCase, PROCESS_TIMEOUT, ROOT
 
 
 BIND_TOOL = "mcp__coglib__bind_library"
@@ -383,7 +383,7 @@ class AdapterInstallTests(IsolatedTestCase):
         self.assertEqual(json.loads(hooks.read_bytes()), {"researcher-guard": guard})
         self.assertEqual(rules.read_text(encoding="utf-8"), "# Existing rules\nPreserve these.\n")
         self.assertEqual(json.loads((plugin / "plugin.json").read_bytes()),
-                         {"name": "coglib", "version": "2.1.0", "description": "coglib harness adapter for agy."})
+                         {"name": "coglib", "version": CONTRACT["version"], "description": "coglib harness adapter for agy."})
         self.assertEqual(json.loads((plugin / "mcp_config.json").read_bytes()), existing_mcp)
         self.assertEqual((plugin / "rules" / "AGENTS.md").read_text(encoding="utf-8"), ADAPTER_TEXTS["rules_anchor"] + "\n")
         registered = json.loads((plugin / "hooks.json").read_bytes())["coglib-adapter"]

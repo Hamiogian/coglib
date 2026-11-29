@@ -54,7 +54,7 @@ class ContractTests(IsolatedTestCase):
 
     def test_contract_has_twenty_tools_and_exact_classification_and_error_envelopes(self):
         self.assertEqual(contract.SERVER_NAME, "coglib")
-        self.assertEqual(contract.SERVER_VERSION, "2.1.0")
+        self.assertEqual(contract.SERVER_VERSION, CONTRACT["version"])
         self.assertEqual(len(CONTRACT["tools"]), 20)
         self.assertEqual(set(SCHEMAS), TOOLS)
         self.assertEqual([tool["name"] for tool in contract.TOOLS], list(SCHEMAS))
@@ -79,6 +79,7 @@ class ContractTests(IsolatedTestCase):
     def test_packaged_contract_and_version_agree_with_repository_specs(self):
         self.assertEqual((ROOT / "coglib" / "contract.json").read_bytes(),
                          (ROOT / "docs" / "contract.json").read_bytes())
+        self.assertEqual(contract.RENDER_TEXTS, CONTRACT["render_texts"])
         self.assertEqual(__version__, contract.SERVER_VERSION)
         self.assertEqual(tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"], __version__)
 
@@ -87,6 +88,8 @@ class ContractTests(IsolatedTestCase):
         response = frontend.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         advertised = {tool["name"]: tool for tool in response["result"]["tools"]}
         self.assertEqual(set(advertised), TOOLS)
+        self.assertEqual({name: tool["description"] for name, tool in advertised.items()},
+                         {tool["name"]: tool["description"] for tool in CONTRACT["tools"]})
         for tool in contract.TOOLS:
             name, schema = tool["name"], tool["inputSchema"]
             with self.subTest(tool=name):
@@ -98,7 +101,6 @@ class ContractTests(IsolatedTestCase):
                     self.assertIs(schema["additionalProperties"], False)
                     self.assertIn("request_id", schema["properties"])
                     self.assertNotIn("action", schema["properties"])
-        self.assertIn("at most 10 live entries", advertised["create_entry"]["description"])
 
     def test_removed_tools_are_unknown_in_validation_and_mcp(self):
         frontend = _Frontend(self.workspace, result_channel="both")
@@ -121,33 +123,28 @@ class ContractTests(IsolatedTestCase):
                          "When the user asks you to work with a coglib library, call bind_library",
                          "list_libraries", "view_index", "coglib_guide"):
             self.assertIn(guidance, instructions)
-        self.assertIn("Bind a library when the user asks you to work with one.", manual)
         self.assertIn("call bind_library with library_id {library_id}", CONTRACT["adapter_texts"]["resume"])
-        for heading in ("1. The subject and the library", "3. Concepts, beliefs and deep thought",
-                        "4. When to write", "5. How concepts evolve", "7. @IP back-propagation and two-level reviews"):
-            self.assertIn(heading, manual)
-        for guidance in ("present voice", "differentiate", "related concepts", "not by time, session or capacity"):
-            self.assertIn(guidance, manual)
         self.assertEqual(contract.build_guide_payload(), {
-            "server_name": "coglib", "version": "2.1.0", "initialize_instructions": instructions,
+            "server_name": "coglib", "version": CONTRACT["version"], "initialize_instructions": instructions,
             "guide_manual": manual, "epistemic_example": CONTRACT["epistemic_example"],
         })
         brief = contract.build_attention_brief("L-1", "知衡")
-        self.assertTrue(brief.startswith("知衡 (L-1) is a continuing cognitive subject."))
-        self.assertIn("you are 知衡's present voice", brief)
+        self.assertEqual(brief, CONTRACT["attention_brief"].format(
+            library_name="知衡", library_id="L-1", attention_usage=CONTRACT["attention_usage"],
+        ))
         self.assertNotIn("{library_", brief)
         self.assertLess(len(brief), 10000)
         self.assertTrue(contract.build_attention_brief("L-2", None).startswith("L-2 (L-2) is"))
 
     def test_system_section_joins_brief_contract_card_and_renewal(self):
         texts = CONTRACT["adapter_texts"]
-        identity = CONTRACT["attention_brief"].split("\n\n", 1)[0]
-        old_brief = identity + "\n\n" + contract.ATTENTION_USAGE
         for library_id, name in (("L-1", "知衡"), ("L-2", "x {attention_usage} {renew} {contract_card}"),
                                  ("L-{attention_usage}", None)):
             with self.subTest(library_id=library_id, name=name):
                 label = name or library_id
-                brief = old_brief.replace("{library_name}", label).replace("{library_id}", library_id)
+                brief = CONTRACT["attention_brief"].format(
+                    library_name=label, library_id=library_id, attention_usage=CONTRACT["attention_usage"],
+                )
                 renew = texts["renew"].replace("{library_id}", library_id)
                 self.assertEqual(contract.build_attention_brief(library_id, name), brief)
                 self.assertEqual(contract.build_system_section(library_id, name),
@@ -157,7 +154,7 @@ class ContractTests(IsolatedTestCase):
         self.assertNotIn("{", section)
         # The plugins' delivery budget: Codex injects about 2,500 tokens per hook message by default.
         self.assertLess(len(section), 4000)
-        for rule in ("uppercase letters A-Z only", "at most 10 live entries", "n/10", "belief 1000",
+        for rule in ("uppercase letters A-Z only", "belief 1000",
                      "explanation 6000", "evidence_chain 4000", "understanding 500", "ack_review"):
             self.assertIn(rule, texts["contract_card"])
         self.assertTrue(contract.build_system_section("L-3", None).startswith("# coglib: L-3\n\nL-3 (L-3) is"))
@@ -195,7 +192,7 @@ class ContractTests(IsolatedTestCase):
             "query_concept": "as a <coglib:beliefs> view (with <coglib:review_alert> for pending reviews in it)",
             "query_entry": "as a <coglib:beliefs> view (with <coglib:review_alert> if the entry has pending reviews)",
             "search_entries": "Returns a <coglib:beliefs> view",
-            "create_entry": "The receipt shows the concept's capacity and related concepts, and <coglib:review_alert>",
+            "create_entry": "<coglib:review_alert>",
         }
         for tool, sentence in guidance.items():
             with self.subTest(tool=tool):
@@ -205,20 +202,14 @@ class ContractTests(IsolatedTestCase):
     def test_concept_texts_give_concrete_examples_and_a_grain_heuristic(self):
         descriptions = {tool["name"]: tool for tool in CONTRACT["tools"]}
         create = descriptions["create_concept"]
-        brief = contract.build_attention_brief("L-1", "知衡")
-        grain = "If you cannot state its understanding without listing sub-topics, it is too broad"
-        for text in (create["description"], CONTRACT["guide_manual"]):
-            with self.subTest(text=text[:40]):
-                self.assertIn("concrete or abstract", text)
-                self.assertIn("the user you work with, this codebase, a specific bug", text)
-                self.assertIn(grain, text)
-                self.assertRegex(text, r"[Ii]f it would only ever hold one belief, that belief (probably )?belongs in a broader concept")
-        # Concrete examples come before abstract ones, so the word "concept" is not read as abstract-only.
         description = create["description"]
+        grain = "If you cannot state its understanding without listing sub-topics, it is too broad"
+        self.assertIn("concrete or abstract", description)
+        self.assertIn("the user you work with, this codebase, a specific bug", description)
+        self.assertIn(grain, description)
+        self.assertRegex(description, r"[Ii]f it would only ever hold one belief, that belief (probably )?belongs in a broader concept")
+        # Concrete examples come before abstract ones, so the word "concept" is not read as abstract-only.
         self.assertLess(description.index("the user you work with"), description.index("a method"))
-        self.assertIn("the user, this codebase, a bug, a method, a question", brief)
-        self.assertIn("too broad", brief)
-        self.assertIn("belongs in a broader concept", brief)
         understanding = create["inputSchema"]["properties"]["understanding"]["description"]
         self.assertIn("as a whole, in a few sentences", understanding)
         self.assertTrue(understanding.endswith("Up to 500 characters."))

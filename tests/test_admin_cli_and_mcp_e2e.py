@@ -50,7 +50,7 @@ class MCPEndToEndTests(DaemonTestCase):
         })
         self.assertEqual(initialize, {
             "protocolVersion": "2025-06-18",
-            "serverInfo": {"name": "coglib", "version": "2.1.0"},
+            "serverInfo": {"name": "coglib", "version": CONTRACT["version"]},
             "capabilities": {"tools": {"listChanged": False}},
             "instructions": CONTRACT["initialize_instructions"],
         })

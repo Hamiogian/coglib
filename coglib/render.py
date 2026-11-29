@@ -3,7 +3,7 @@
 import json
 import re
 
-from .contract import CONCEPT_CAPACITY, REQUIREMENTS
+from .contract import RENDER_TEXTS, REQUIREMENTS
 from .engine import CONCEPT_ACTIONS, ENTRY_ACTIONS
 
 
@@ -116,13 +116,14 @@ def _render_error(result: dict) -> str:
 
 
 def _entries_label(count: int) -> str:
-    full = ", full" if count >= CONCEPT_CAPACITY else ""
-    return f"{count}/{CONCEPT_CAPACITY} entries{full}"
+    if count == 1:
+        return RENDER_TEXTS["belief_count_one"]
+    return RENDER_TEXTS["belief_count"].format(count=count)
 
 
 def _folded_concept(concept: dict) -> str:
     return (
-        f"- {concept['concept_ip']} — {concept['name']} ({concept['entry_count']}/{CONCEPT_CAPACITY}): "
+        f"- {concept['concept_ip']} — {concept['name']} ({_entries_label(concept['entry_count'])}): "
         f"{concept['understanding']}"
     )
 
@@ -136,7 +137,7 @@ def _expanded_concept(concept: dict) -> str:
         lines.append(related)
     entries = concept["entries"]
     if not entries:
-        lines.append("(no entries)")
+        lines.append(RENDER_TEXTS["no_beliefs"])
     for entry in entries:
         pending = " [pending review]" if entry.get("has_pending_reviews") else ""
         lines.append(f"- {entry['entry_ip']} [{entry['confidence']}]{pending}: {entry['belief']}")
@@ -197,6 +198,27 @@ def _concept_lines(concepts: list[dict] | None) -> list[str]:
         lines.append(line)
         if related := _related_line(concept.get("related_concepts")):
             lines.append(f"  {related}")
+    return lines
+
+
+def _receipt_concept_lines(tool_name: str, result: dict) -> list[str]:
+    concepts = result.get("concepts") or []
+    lines = _concept_lines(concepts)
+    if tool_name == "create_entry":
+        receiving_ip = result["entry_ip"].partition("-")[0]
+    elif tool_name in ("move_entry", "merge_concept") and result.get("address_mappings"):
+        # All entries in a move or merge share a destination concept.
+        mapping = result["address_mappings"][0]
+        receiving_ip = mapping["to"].partition("-")[0]
+        if receiving_ip == mapping["from"].partition("-")[0]:
+            return lines
+    else:
+        return lines
+    for concept in concepts:
+        count = concept.get("entry_count", 0)
+        if concept["concept_ip"] == receiving_ip and count >= RENDER_TEXTS["still_one_thing_from"]:
+            lines.append(RENDER_TEXTS["still_one_thing"].format(concept_ip=receiving_ip, count=count))
+            break
     return lines
 
 
@@ -342,7 +364,7 @@ def _render_entry_receipt(tool_name: str, result: dict) -> str:
     _append_affected_references(lines, result)
     if retained := result.get("retained_fields"):
         lines.append(f"kept fields ({', '.join(retained)}): {result['retained_fields_notice']}")
-    lines.extend(_concept_lines(result.get("concepts")))
+    lines.extend(_receipt_concept_lines(tool_name, result))
     return _with_write_review_alert("\n".join(lines), result)
 
 
@@ -367,7 +389,7 @@ def _render_concept_receipt(tool_name: str, result: dict) -> str:
             lines.append(f"lost related concepts: {names}")
     if duplicates := result.get("duplicate_name_concept_ips"):
         lines.append(f"same name as: {', '.join(duplicates)}")
-    lines.extend(_concept_lines(result.get("concepts")))
+    lines.extend(_receipt_concept_lines(tool_name, result))
     for hint in result.get("hints") or []:
         lines.append(f"hint: {hint}")
     return _with_write_review_alert("\n".join(lines), result)
