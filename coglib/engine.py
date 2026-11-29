@@ -3,7 +3,6 @@
 import base64
 from collections import Counter, defaultdict
 import hashlib
-from hmac import compare_digest
 import json
 from os.path import commonprefix
 from pathlib import Path
@@ -24,6 +23,8 @@ _FIELD_LIMITS = REQUIREMENTS["writing_and_concept_rules"]["rewrite_length_prefli
 _DEFAULT_EXPANSION = REQUIREMENTS["max_expanded_concepts"]
 _SEARCH_FIELDS = tuple(REQUIREMENTS["search_fields"])
 _ASCII_CASE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+_CURSOR_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_CROCKFORD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", _CURSOR_ALPHABET)
 DEFAULT_PART_BYTES = 8192
 MIN_PART_BYTES = 2048
 
@@ -36,7 +37,7 @@ CONCEPT_ACTIONS = {
     "merge_concept": "merge", "relate_concepts": "relate", "unrelate_concepts": "unrelate",
 }
 BOARD_WRITES = {"write_diary", "edit_diary", "close_diary", "set_goal"}
-WRITE_ACTIONS = ENTRY_ACTIONS | CONCEPT_ACTIONS | {name: name for name in BOARD_WRITES | {"write_entries"}}
+WRITE_ACTIONS = ENTRY_ACTIONS | CONCEPT_ACTIONS | {name: name for name in BOARD_WRITES}
 
 _ENTRY_ADDRESSES = """
 WITH addressed AS (
@@ -270,21 +271,38 @@ def _entry_detail(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
     return result
 
 
-def _encode_cursor(binding: list, offset: int) -> str:
-    body = json_text([1, binding, offset]).encode("ascii")
-    checked = hashlib.sha256(body).digest() + body
-    return base64.urlsafe_b64encode(checked).decode("ascii").rstrip("=")
+def _encode_cursor(db: sqlite3.Connection, kind: str, binding: list, offset: int) -> str:
+    body = json_text([1, binding, offset])
+    digest = hashlib.sha256(json_text([kind, binding, offset]).encode("ascii")).digest()
+    token = ""
+    while True:
+        token += base64.b32encode(digest)[:10].decode("ascii").translate(_CROCKFORD)
+        if db.execute("INSERT OR IGNORE INTO cursors(token, body) VALUES (?, ?)", (token, body)).rowcount:
+            db.execute("""DELETE FROM cursors WHERE created_seq IN (
+                              SELECT created_seq FROM cursors ORDER BY created_seq DESC LIMIT -1 OFFSET 256
+                          )""")
+            return token
+        # Reuse the saved token even if its original, colliding prefix has since been pruned.
+        saved = db.execute("SELECT token FROM cursors WHERE body = ?", (body,)).fetchone()
+        if saved is not None:
+            return saved[0]
+        digest = hashlib.sha256(digest).digest()
 
 
-def _unpack_cursor(cursor: str) -> tuple[list, int]:
+def _unpack_cursor(db: sqlite3.Connection, cursor: str) -> tuple[list, int]:
+    token = cursor.strip()
+    if len(token) >= 2 and token[0] in ("'", '"') and token[-1] == token[0]:
+        token = token[1:-1].strip()
+    if not token.isascii():
+        raise error(codes.INVALID_CURSOR)
+    token = token.upper()
+    if not token or len(token) % 10 or any(c not in _CURSOR_ALPHABET for c in token):
+        raise error(codes.INVALID_CURSOR)
+    row = db.execute("SELECT body FROM cursors WHERE token = ?", (token,)).fetchone()
+    if row is None:
+        raise error(codes.INVALID_CURSOR)
     try:
-        checked = base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
-        if base64.urlsafe_b64encode(checked).decode("ascii").rstrip("=") != cursor:
-            raise ValueError
-        checksum, body = checked[:32], checked[32:]
-        if not compare_digest(checksum, hashlib.sha256(body).digest()):
-            raise ValueError
-        version, saved_binding, offset = json.loads(body)
+        version, saved_binding, offset = json.loads(row[0])
         if (
             type(version) is not int or version != 1 or type(offset) is not int or offset < 1
             or not isinstance(saved_binding, list) or len(saved_binding) != 3
@@ -297,8 +315,8 @@ def _unpack_cursor(cursor: str) -> tuple[list, int]:
     return saved_binding, offset
 
 
-def _decode_cursor(cursor: str, binding: list) -> int:
-    saved, offset = _unpack_cursor(cursor)
+def _decode_cursor(db: sqlite3.Connection, cursor: str, binding: list) -> int:
+    saved, offset = _unpack_cursor(db, cursor)
     if saved != binding:
         raise error(codes.STALE_CURSOR)
     return offset
@@ -701,7 +719,7 @@ class LibraryEngine:
         if type(part_bytes) is not int or part_bytes < MIN_PART_BYTES:
             raise error(codes.INVALID_ARGUMENT, field="part_bytes",
                         reason=INVALID_ARGUMENT_REASONS["below_minimum"].format(minimum=MIN_PART_BYTES))
-        with transaction(self.db_path) as db:
+        with transaction(self.db_path, write=True) as db:
             identity = metadata(db)
             page = _current_page(db)
             library = {"library_id": identity["library_id"], "library_name": identity["library_name"]}
@@ -709,7 +727,7 @@ class LibraryEngine:
             page_binding = ["view_index", page["page"], identity["diary_revision"]]
             part = 1
             if cursor is not None:
-                saved, part = _unpack_cursor(cursor)
+                saved, part = _unpack_cursor(db, cursor)
                 saved_library, choices, saved_generation = saved
                 if choices[:1] != ["view_index"]:
                     raise error(codes.STALE_CURSOR)
@@ -739,7 +757,7 @@ class LibraryEngine:
                 raise error(codes.STALE_CURSOR)
             binding = [identity["library_id"], [*page_binding, expanded, view_digest], generation]
             return {**library, "body": parts[part - 1], "part": part, "total_parts": len(parts),
-                    "cursor": _encode_cursor(binding, part + 1) if part < len(parts) else None}
+                    "cursor": _encode_cursor(db, "view_index", binding, part + 1) if part < len(parts) else None}
 
     def read_diary(self, from_line: int = 1) -> dict:
         validate_tool_args("read_diary", {"from_line": from_line})
@@ -814,10 +832,10 @@ class LibraryEngine:
             constraints.append("entry_ip = ?")
             params.append(entry_ip)
         where = " WHERE " + " AND ".join(constraints) if constraints else ""
-        with transaction(self.db_path) as db:
+        with transaction(self.db_path, write=True) as db:
             generation = int(db.execute("SELECT value FROM meta WHERE key = 'content_generation'").fetchone()[0])
             binding = [self.library_id, query_binding, generation]
-            offset = _decode_cursor(cursor, binding) if cursor is not None else 0
+            offset = _decode_cursor(db, cursor, binding) if cursor is not None else 0
             rows = db.execute(
                 _ENTRY_ADDRESSES + "SELECT * FROM addressed" + where + " ORDER BY concept_ip, entry_number",
                 params,
@@ -833,7 +851,7 @@ class LibraryEngine:
                     skipped += 1
                     continue
                 if len(results) == limit:
-                    next_cursor = _encode_cursor(binding, offset + limit)
+                    next_cursor = _encode_cursor(db, "search_entries", binding, offset + limit)
                     break
                 results.append(match)
                 concept_ids.append(row["family_object_id"])
@@ -845,13 +863,8 @@ class LibraryEngine:
         with transaction(self.db_path, write=True) as db:
             receipt = request_receipt(db, tool, args)
             if receipt is None:
-                if tool == "write_entries":
-                    receipt = self._write_entries(db, args["operations"], actor)
-                else:
-                    receipt = self._apply_write(db, tool, args, actor)
+                receipt = self._apply_write(db, tool, args, actor)
                 record_request(db, tool, args, receipt)
-            if tool == "write_entries":
-                return receipt  # The saved batch includes its final review alert.
             if tool in CONCEPT_ACTIONS:
                 subject_field = "entry_ip" if tool == "move_entry" else "concept_ip"
                 receipt.setdefault(subject_field, args[subject_field])
@@ -874,37 +887,6 @@ class LibraryEngine:
                 )
             append_audit(db, actor, tool, action, receipt)
         return receipt
-
-    def _write_entries(self, db: sqlite3.Connection, operations: list[dict], actor: str) -> dict:
-        outcomes, concepts, affected = [], {}, []
-        refused = 0
-        for operation in operations:
-            args = operation.copy()
-            tool = args.pop("tool")
-            outcome = {"tool": tool, "entry_ip": args["entry_ip"]}
-            outcomes.append(outcome)
-            db.execute("SAVEPOINT entry_operation")
-            try:
-                validate_tool_args(tool, args)
-                receipt = self._apply_write(db, tool, args, actor)
-            except codes.CoglibError as exc:
-                db.execute("ROLLBACK TO entry_operation")
-                outcome["error"] = exc.to_payload()
-                refused = 1
-                break
-            finally:
-                db.execute("RELEASE entry_operation")
-            outcome["revision"] = receipt["revision"]
-            for concept in receipt["concepts"]:
-                concepts[concept["concept_ip"]] = concept
-            affected.extend(receipt["affected_references"])
-        result = {
-            "written": len(outcomes) - refused, "refused": refused, "skipped": len(operations) - len(outcomes),
-            "outcomes": outcomes, "concepts": list(concepts.values()), "affected_references": affected,
-        }
-        if reminder := _reviews(db):
-            result["pending_reviews_reminder"] = reminder
-        return result
 
     def _write_board(self, db: sqlite3.Connection, tool: str, args: dict, actor: str) -> dict:
         if tool == "set_goal":

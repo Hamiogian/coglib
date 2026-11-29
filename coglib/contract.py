@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-from .errors import CoglibError, INVALID_ARGUMENT
+from .errors import CoglibError, INVALID_ARGUMENT, INVALID_CURSOR
 
 _BUNDLED_CONTRACT = Path(__file__).resolve().with_name("contract.json")
 _CONTRACT_PATH = _BUNDLED_CONTRACT if _BUNDLED_CONTRACT.exists() else (Path(__file__).resolve().parent.parent / "docs" / "contract.json")
@@ -39,7 +39,6 @@ ATTENTION_BRIEF = _CONTRACT["attention_brief"]
 ATTENTION_USAGE = _CONTRACT["attention_usage"]
 ADAPTER_TEXTS = _CONTRACT["adapter_texts"]
 _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in _CONTRACT["tools"]}
-_OPERATION_SCHEMA = _SCHEMAS["write_entries"]["properties"]["operations"]["items"]
 _JSON_TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool}
 _PATTERN_REASONS = {
     r"\S": "blank",
@@ -174,7 +173,7 @@ def _schema_problem(value, schema: dict, path: str) -> tuple[str, str] | None:
     if isinstance(value, dict):
         if missing := [name for name in schema.get("required", ()) if name not in value]:
             fields = ", ".join(missing)
-            if schema is _SCHEMAS["create_entry"] or (schema is _OPERATION_SCHEMA and value.get("tool") == "create_entry"):
+            if schema is _SCHEMAS["create_entry"]:
                 return path, INVALID_ARGUMENT_REASONS["missing_with_example"].format(
                     fields=fields, example=json.dumps(_CONTRACT["epistemic_example"]["arguments"], ensure_ascii=False),
                 )
@@ -218,6 +217,8 @@ def validate_tool_args(tool_name: str, args: dict) -> dict:
         raise error(INVALID_ARGUMENT, field="arguments.cursor", reason=INVALID_ARGUMENT_REASONS["cursor_alone"].format())
     if problem := _schema_problem(args, schema, "arguments"):
         field, reason = problem
+        if field == "arguments.cursor" and reason == INVALID_ARGUMENT_REASONS["blank"]:
+            raise error(INVALID_CURSOR)
         raise error(INVALID_ARGUMENT, field=field, reason=reason)
     if (fields := _UPDATE_FIELDS.get(tool_name)) and not args.keys() & fields:
         raise error(INVALID_ARGUMENT, field="arguments", reason=INVALID_ARGUMENT_REASONS[f"{tool_name}_empty"])

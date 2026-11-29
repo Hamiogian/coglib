@@ -291,13 +291,23 @@ class BoardTests(EngineTestCase):
         self.create("A-1")
         self.write("x")
         self.write("🙂" * 2500)
+        before, audit = self.state(), self.engine.admin_log()
+        full = self.engine.view_index([], part_bytes=32768)
         cursor = self.engine.view_index([])["cursor"]
+        self.assertRegex(cursor, r"^[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{10}\Z")
+        self.assertEqual(cursor, self.engine.view_index([])["cursor"])
+        second = self.engine.view_index(cursor=f"\t'{cursor.lower()}' ")
+        self.assertEqual(second["body"], render.index_parts(full)[1])
+        self.assertEqual(second["part"], 2)
         self.assertEqual(self.engine.view_index(cursor=cursor), self.engine.view_index(cursor=cursor))
+        self.assertEqual((self.state(), self.engine.admin_log()), (before, audit))
         self.assert_error("INVALID_CURSOR", self.engine.view_index, cursor=cursor[:-3])
         self.assertEqual(self.assert_error("INVALID_ARGUMENT", self.engine.view_index, [], cursor),
                          {"field": "arguments.cursor", "reason": REASONS["cursor_alone"]})
         other_path = self.workspace / "other.db"
-        store.init_library_db(other_path, "OTHER", None)
+        store.backup_sqlite_db(self.path, other_path)
+        with store.transaction(other_path, write=True) as db:
+            store.set_meta(db, "library_id", "OTHER")
         self.assert_error("STALE_CURSOR", LibraryEngine(other_path, "OTHER").view_index, cursor=cursor)
         for change in (lambda: self.write("new"), lambda: self.edit("new", "new"),
                        lambda: self.engine.write_entry("update", "A-1", explanation="index text stays the same"),

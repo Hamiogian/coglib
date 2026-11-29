@@ -272,17 +272,20 @@ class SearchTests(EngineTestCase):
             for number in reversed(numbers):
                 self.create(f"{ip}-{number}", belief="Needle and hay")
         ordered = [f"{ip}-{number}" for ip in reversed(families) for number in numbers]
+        before, audit = self.state(), self.engine.admin_log()
         page = self.engine.search_entries("NEEDLE")
         self.assertEqual(self.hit_ips(page), ordered[:5])
         cursor = page["cursor"]
-        self.assertIsInstance(cursor, str)
+        self.assertEqual(cursor, self.engine.search_entries("needle")["cursor"])
         seen = self.hit_ips(page)
         while page["cursor"] is not None and len(seen) < len(ordered):
-            page = self.engine.search_entries("needle", cursor=page["cursor"])
+            self.assertRegex(page["cursor"], r"^[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{10}\Z")
+            page = self.engine.search_entries("needle", cursor=f'  "{page["cursor"].lower()}"\n')
             self.assertEqual(len(page["results"]), 5)
             seen.extend(self.hit_ips(page))
         self.assertEqual(seen, ordered)
         self.assertIsNone(page["cursor"])
+        self.assertEqual((self.state(), self.engine.admin_log()), (before, audit))
 
         page = self.engine.search_entries("needle", limit=50)
         self.assertEqual(self.hit_ips(page), ordered[:50])
@@ -304,9 +307,9 @@ class SearchTests(EngineTestCase):
             with self.subTest(query=query, kwargs=kwargs):
                 self.assert_error("STALE_CURSOR", self.engine.search_entries, query, cursor=cursor, **kwargs)
         other_path = self.workspace / "other.db"
-        store.init_library_db(other_path, "OTHER-LIBRARY", None)
+        store.backup_sqlite_db(self.path, other_path)
         with store.transaction(other_path, write=True) as db:
-            store.set_meta(db, "content_generation", self.state()[0]["content_generation"])
+            store.set_meta(db, "library_id", "OTHER-LIBRARY")
         other = LibraryEngine(other_path, "OTHER-LIBRARY")
         self.assert_error("STALE_CURSOR", other.search_entries, "needle", cursor=cursor)
         and_cursor = self.engine.search_entries("HAY\t Needle hay", mode="all_terms")["cursor"]
@@ -356,29 +359,29 @@ class SearchTests(EngineTestCase):
             self.create(f"A-{number}", belief="searchable")
         args = {"query": "searchable", "limit": 1}
         cursor = self.engine.search_entries(**args)["cursor"]
-        validated, committed = Event(), Event()
+        validated, writer_attempted = Event(), Event()
         decode = engine_module._decode_cursor
 
-        def pause_after_validation(encoded, binding):
-            offset = decode(encoded, binding)
+        def pause_after_validation(db, encoded, binding):
+            offset = decode(db, encoded, binding)
             validated.set()
-            if not committed.wait(TIMEOUT):
-                raise AssertionError("Concurrent WAL writer did not commit")
+            self.assertTrue(writer_attempted.wait(TIMEOUT))
             return offset
 
-        # Keep a WAL connection open so the search takes the live read-transaction path.
-        with closing(sqlite3.connect(self.path, timeout=TIMEOUT)) as pin:
-            self.assertEqual(pin.execute("PRAGMA journal_mode").fetchone(), ("wal",))
-            pin.execute("BEGIN")
-            pin.execute("SELECT * FROM entries").fetchall()
+        # Paging reserves the writer until both the page and its next cursor are complete.
+        with closing(sqlite3.connect(self.path, timeout=0)) as writer:
+            self.assertEqual(writer.execute("PRAGMA journal_mode").fetchone(), ("wal",))
             with (patch.object(engine_module, "_decode_cursor", side_effect=pause_after_validation),
                   ThreadPoolExecutor(max_workers=1) as executor):
                 page = executor.submit(self.engine.search_entries, **args, cursor=cursor)
                 try:
                     self.assertTrue(validated.wait(TIMEOUT), "Search never reached cursor validation")
-                    self.create("A-1", belief="searchable")
+                    with self.assertRaises(sqlite3.OperationalError) as blocked:
+                        writer.execute("BEGIN IMMEDIATE")
+                    self.assertEqual(blocked.exception.sqlite_errorcode, sqlite3.SQLITE_BUSY)
                 finally:
-                    committed.set()
+                    writer_attempted.set()
+                self.create("A-1", belief="searchable")
                 old_page = page.result(timeout=TIMEOUT)
 
         self.assertEqual(self.hit_ips(old_page), ["A-3"])

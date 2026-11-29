@@ -20,6 +20,9 @@ from .tokens import canonical_args_json
 
 SCHEMA_VERSION = "2.2.0"
 _V1_SCHEMA_VERSIONS = frozenset({"1.0.1", "1.1.0", "1.2.0"})
+_CURSOR_SCHEMA = """CREATE TABLE IF NOT EXISTS cursors(
+    token TEXT NOT NULL UNIQUE, body TEXT NOT NULL UNIQUE, created_seq INTEGER PRIMARY KEY
+)"""
 
 # Storage keeps its v1 vocabulary (families, family_ip, topic_description); the contract maps it to concepts.
 _RELATIONS_SCHEMA = (
@@ -344,6 +347,7 @@ def init_library_db(db_path: Path, library_id: str, library_name: str | None) ->
                 db.executescript("BEGIN IMMEDIATE;\n" + _LIBRARY_SCHEMA)
                 with db:
                     _init_boards(db)
+                    db.execute(_CURSOR_SCHEMA)
                     db.executemany(
                         "INSERT INTO meta (key, value) VALUES (?, ?)",
                         {
@@ -430,8 +434,10 @@ def _migrate_v1(db: sqlite3.Connection) -> None:
 def _migrate_schema(db: sqlite3.Connection, version: str) -> None:
     if version in _V1_SCHEMA_VERSIONS:
         _migrate_v1(db)
-    _init_boards(db)
-    set_meta(db, "schema_version", SCHEMA_VERSION)
+    if version != SCHEMA_VERSION:
+        _init_boards(db)
+        set_meta(db, "schema_version", SCHEMA_VERSION)
+    db.execute(_CURSOR_SCHEMA)
 
 
 def library_schema_version(path: Path) -> str:
@@ -443,17 +449,23 @@ def _has_pre_board_v2_schema(version: str) -> bool:
     return version == "2.0.0" or (isinstance(version, str) and re.fullmatch(r"2\.1\.[0-9]+", version) is not None)
 
 
+def _has_cursor_table(db: sqlite3.Connection) -> bool:
+    return db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'cursors' AND type = 'table'").fetchone() is not None
+
+
 def migrate_library_db(path: Path, backup_path: Path, actor: str = "system") -> dict | None:
     """Back up and migrate a live library; return None when it is already current."""
     path = Path(path)
-    version = library_schema_version(path)
-    if version == SCHEMA_VERSION:
-        return None
-    if version not in _V1_SCHEMA_VERSIONS and not _has_pre_board_v2_schema(version):
+    with transaction(path) as db:
+        version = metadata(db)["schema_version"]
+        if version == SCHEMA_VERSION and _has_cursor_table(db):
+            return None
+    if version != SCHEMA_VERSION and version not in _V1_SCHEMA_VERSIONS and not _has_pre_board_v2_schema(version):
         raise error(STORAGE_ERROR, reason=f"unsupported library schema_version {version}")
     backup_sqlite_db(path, backup_path)
     with transaction(path, write=True) as db:
-        if metadata(db)["schema_version"] == SCHEMA_VERSION:
+        version = metadata(db)["schema_version"]
+        if version == SCHEMA_VERSION and _has_cursor_table(db):
             return None
         _migrate_schema(db, version)
         summary = {"from": version, "to": SCHEMA_VERSION, "backup": str(backup_path)}
@@ -464,6 +476,9 @@ def migrate_library_db(path: Path, backup_path: Path, actor: str = "system") -> 
 def _validate_snapshot_layout(db: sqlite3.Connection, version: str) -> None:
     current = _V2_LIBRARY_COLUMNS | _BOARD_COLUMNS
     if version == SCHEMA_VERSION:
+        # Early 2.2.0 snapshots predate stored cursors. Restore creates the table for them.
+        if _has_cursor_table(db):
+            current["cursors"] = "token body created_seq"
         expected = current
     elif _has_pre_board_v2_schema(version):
         expected = _V2_LIBRARY_COLUMNS
@@ -531,8 +546,7 @@ def restore_library_db(live_db_path: Path, snapshot_path: Path, actor: str = "ad
                     staged.execute("PRAGMA foreign_keys=ON")
                     staged.execute("BEGIN IMMEDIATE")
                     with staged:
-                        if saved["schema_version"] != SCHEMA_VERSION:
-                            _migrate_schema(staged, saved["schema_version"])
+                        _migrate_schema(staged, saved["schema_version"])
                         staged.execute("DELETE FROM audit_log")
                         staged.execute("DELETE FROM sqlite_sequence WHERE name = 'audit_log'")
                         if audit_sequence is not None:

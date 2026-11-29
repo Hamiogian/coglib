@@ -152,6 +152,32 @@ class RelatedConceptTests(EngineTestCase):
 
 
 class MigrationTests(IsolatedTestCase):
+    def test_pre_cursor_2_2_library_and_snapshots(self):
+        registry = Registry(self.workspace)
+        library_id = registry.create_library("owner")["library_id"]
+        path = registry.library_path(library_id)
+        engine = LibraryEngine(path, library_id)
+        engine.mutate("write_diary", {"text": "a" * 3000})
+        with store.transaction(path, write=True) as db:
+            db.execute("DROP TABLE cursors")
+        registry.reconcile_on_startup()
+        old_backup, = registry.snapshots_dir.iterdir()
+        self.assertEqual(store.library_schema_version(path), "2.2.0")
+        token = engine.view_index(part_bytes=2048)["cursor"]
+        self.assertIsNotNone(token)
+        registry.reconcile_on_startup()
+        self.assertEqual(list(registry.snapshots_dir.iterdir()), [old_backup])
+        part = engine.view_index(cursor=token, part_bytes=2048)
+        self.assertEqual(part["part"], 2)
+
+        snapshot = store.backup_sqlite_db(path, self.workspace / "paged.db")
+        self.assertEqual(LibraryEngine(snapshot, library_id).view_index(cursor=token, part_bytes=2048), part)
+        store.restore_library_db(path, old_backup)
+        self.assert_error("INVALID_CURSOR", engine.view_index, cursor=token, part_bytes=2048)
+        self.assertIsNotNone(engine.view_index(part_bytes=2048)["cursor"])
+        store.restore_library_db(path, snapshot)
+        self.assert_error("STALE_CURSOR", engine.view_index, cursor=token, part_bytes=2048)
+
     def test_pre_board_v2_migration_backup_can_be_restored_with_a_fresh_page(self):
         for version in ("2.0.0", "2.1.0", "2.1.1"):
             with self.subTest(version=version):

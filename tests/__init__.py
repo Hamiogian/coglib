@@ -40,7 +40,7 @@ def db_rows(path, sql, parameters=()):
 
 
 def downgrade_to_v2(db, version="2.0.0"):
-    for table in ("diary_log", "diary_page_changes", "diary_pages", "goal"):
+    for table in ("diary_log", "diary_page_changes", "diary_pages", "goal", "cursors"):
         db.execute(f"DROP TABLE {table}")
     db.execute("DELETE FROM meta WHERE key = 'diary_revision'")
     db.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (version,))

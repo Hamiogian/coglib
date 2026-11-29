@@ -559,13 +559,15 @@ class AdminCLITests(DaemonTestCase):
             owner.call_tool("update_entry", {"entry_ip": "A-1", "belief": "saved needle"})
             self.assertEqual(observer.execute(query).fetchone(), ("original needle",))
             self.assertGreater(path.with_name(path.name + "-wal").stat().st_size, 0)
+            search = {"query": "needle", "limit": 1}
+            saved_cursor = owner.call_tool("search_entries", search)["cursor"]
             snapshot = Path(self.admin("snapshot", library_id)["snapshot_path"])
             self.assertEqual(db_rows(snapshot, query), [("saved needle",)])
             observer.rollback()
 
             write = {"entry_ip": "A-1", "belief": "latest needle", "request_id": "post-snapshot"}
             receipt = owner.call_tool("update_entry", write)
-            cursor = owner.call_tool("search_entries", {"query": "needle", "limit": 1})["cursor"]
+            cursor = owner.call_tool("search_entries", search)["cursor"]
             self.assertIsNotNone(cursor)
             pre_restore = engine.admin_inspect()
             audit = engine.admin_log()
@@ -596,8 +598,8 @@ class AdminCLITests(DaemonTestCase):
                          (audit[0]["seq"] + 1, "admin", "restore", "restore"))
         self.assertEqual(past, audit)
         self.assertEqual(db_rows(path, "SELECT * FROM idempotency_records"), records)
-        self.assert_error("STALE_CURSOR", owner.call_tool, "search_entries",
-                          {"query": "needle", "limit": 1, "cursor": cursor})
+        self.assert_error("STALE_CURSOR", owner.call_tool, "search_entries", search | {"cursor": saved_cursor})
+        self.assert_error("INVALID_CURSOR", owner.call_tool, "search_entries", search | {"cursor": cursor})
         self.assertEqual(owner.call_tool("update_entry", write), receipt)
         self.assertEqual(engine.admin_inspect(), after)
         self.assertEqual(engine.admin_entry("A-1")["belief"], "saved needle")

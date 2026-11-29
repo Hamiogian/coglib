@@ -294,22 +294,18 @@ def _receipt_concept_lines(tool_name: str, result: dict) -> list[str]:
     concepts = result.get("concepts") or []
     lines = _concept_lines(concepts)
     if tool_name == "create_entry":
-        receiving_ips = {result["entry_ip"].partition("-")[0]}
-    elif tool_name == "write_entries":
-        receiving_ips = {item["entry_ip"].partition("-")[0] for item in result["outcomes"]
-                         if item["tool"] == "create_entry" and "error" not in item}
+        receiving_ip = result["entry_ip"].partition("-")[0]
     elif tool_name in ("move_entry", "merge_concept") and result.get("address_mappings"):
         # All entries in a move or merge share a destination concept.
         mapping = result["address_mappings"][0]
         receiving_ip = mapping["to"].partition("-")[0]
         if receiving_ip == mapping["from"].partition("-")[0]:
             return lines
-        receiving_ips = {receiving_ip}
     else:
         return lines
     for concept in concepts:
         count = concept.get("entry_count", 0)
-        if concept["concept_ip"] in receiving_ips and count >= RENDER_TEXTS["still_one_thing_from"]:
+        if concept["concept_ip"] == receiving_ip and count >= RENDER_TEXTS["still_one_thing_from"]:
             lines.append(RENDER_TEXTS["still_one_thing"].format(concept_ip=concept["concept_ip"], count=count))
     return lines
 
@@ -494,23 +490,7 @@ def _render_concept_receipt(tool_name: str, result: dict) -> str:
     return _with_write_review_alert("\n".join(lines), result)
 
 
-def _render_write_entries(result: dict) -> str:
-    lines = [RENDER_TEXTS["write_entries_summary"].format(**result)]
-    for number, item in enumerate(result["outcomes"], 1):
-        if "error" in item:
-            details = _render_error(item["error"]).split("\n")
-            lines.append(f"#{number} " + details[0])
-            lines.extend("  " + line for line in details[1:])
-            skipped = ", ".join(f"#{n}" for n in range(number + 1, number + result["skipped"] + 1))
-            lines.append(RENDER_TEXTS["write_entries_stopped"].format(number=number, skipped=skipped))
-        else:
-            lines.append(f"#{number} " + _entry_receipt_heading(item["tool"], item))
-    lines.extend(_receipt_concept_lines("write_entries", result))
-    return _with_write_review_alert("\n".join(lines), result)
-
-
 _RENDERERS = {
-    "write_entries": _render_write_entries,
     "list_reviews": lambda result: _render_review_alert(result.get("pending_reviews") or []) or "No pending reviews.",
     "view_index": _render_view_index,
     "read_diary": _render_read_diary,

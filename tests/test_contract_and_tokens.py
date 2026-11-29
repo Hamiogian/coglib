@@ -34,7 +34,7 @@ BOARD_REQUIRED = {
     "close_diary": [], "set_goal": ["text"],
 }
 CONVENIENCE_REQUIRED = {
-    "write_entries": ["operations"], "relate_concepts": ["concept_ip", "other_concept_ip"],
+    "relate_concepts": ["concept_ip", "other_concept_ip"],
     "unrelate_concepts": ["concept_ip", "other_concept_ip"],
 }
 REQUIRED = {
@@ -64,7 +64,7 @@ class ContractTests(IsolatedTestCase):
     def test_contract_has_exact_tools_classification_and_error_envelopes(self):
         self.assertEqual(contract.SERVER_NAME, "coglib")
         self.assertEqual(contract.SERVER_VERSION, CONTRACT["version"])
-        self.assertEqual(len(CONTRACT["tools"]), 28)
+        self.assertEqual(len(CONTRACT["tools"]), 27)
         self.assertEqual(set(SCHEMAS), TOOLS)
         self.assertEqual([tool["name"] for tool in contract.TOOLS], list(SCHEMAS))
         self.assertEqual(contract.STRICTLY_READONLY_TOOLS, READONLY)
@@ -98,6 +98,7 @@ class ContractTests(IsolatedTestCase):
         frontend = _Frontend(self.workspace)
         response = frontend.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         advertised = {tool["name"]: tool for tool in response["result"]["tools"]}
+        self.assertNotIn("write_entries", advertised)
         self.assertEqual(set(advertised), TOOLS)
         self.assertEqual({name: tool["description"] for name, tool in advertised.items()},
                          {tool["name"]: tool["description"] for tool in CONTRACT["tools"]})

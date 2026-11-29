@@ -38,7 +38,6 @@
 | `search_entries` | `query` | `mode`、`concept_ip`、`entry_ip`、`cursor`、`limit` |
 | `create_entry` | `entry_ip`、`belief`、`confidence`、`explanation`、`evidence_chain` | `request_id` |
 | `update_entry` | `entry_ip`，以及 `belief`、`confidence`、`explanation`、`evidence_chain` 中至少一项 | `request_id` |
-| `write_entries` | `operations`（1 至 10 项，按顺序创建或更新，遇拒即停，前面成功的写入保留） | `request_id` |
 | `delete_entry` | `entry_ip` | `request_id` |
 | `ack_review` | `entry_ip` | `target_ip`、`request_id` |
 | `create_concept` | `concept_ip`、`name`、`understanding` | `request_id` |
