@@ -47,7 +47,7 @@ class EntryAndIndexTests(EngineTestCase):
             receipt = self.create(f"FRUIT-{number}")
         label = labels["belief_count"].format(count=len(numbers))
         self.assertIn(f"concept FRUIT — Fruit ({label})", render.render_tool_result("create_entry", receipt))
-        label = labels["belief_count_most"].format(count=len(numbers))
+        self.assertNotIn("belief_count_most", labels)
         self.assertIn(f"## FRUIT — Fruit ({label})", render.render_tool_result("view_index", self.engine.view_index()))
         self.assertIn(f"- FRUIT — Fruit ({label}):", render.render_tool_result("view_index", self.engine.view_index([])))
         before = self.persisted_state()

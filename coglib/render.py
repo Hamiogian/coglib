@@ -3,7 +3,7 @@
 import json
 import re
 
-from .contract import BOARD_TEXTS, CONCEPT_CAPACITY, RENDER_TEXTS, REQUIREMENTS, format_kb
+from .contract import BOARD_TEXTS, RENDER_TEXTS, REQUIREMENTS, format_kb
 from .engine import BOARD_WRITES, CONCEPT_ACTIONS, DEFAULT_PART_BYTES, ENTRY_ACTIONS
 
 
@@ -115,9 +115,7 @@ def _render_error(result: dict) -> str:
     return "\n".join(lines)
 
 
-def _entries_label(count: int, *, heading: bool = False) -> str:
-    if heading and count >= CONCEPT_CAPACITY:
-        return RENDER_TEXTS["belief_count_most"].format(count=count)
+def _entries_label(count: int) -> str:
     if count == 1:
         return RENDER_TEXTS["belief_count_one"]
     return RENDER_TEXTS["belief_count"].format(count=count)
@@ -125,14 +123,14 @@ def _entries_label(count: int, *, heading: bool = False) -> str:
 
 def _folded_concept(concept: dict) -> str:
     return (
-        f"- {concept['concept_ip']} — {concept['name']} ({_entries_label(concept['entry_count'], heading=True)}): "
+        f"- {concept['concept_ip']} — {concept['name']} ({_entries_label(concept['entry_count'])}): "
         f"{concept['understanding']}"
     )
 
 
 def _expanded_concept_units(concept: dict) -> list[str]:
     lines = [
-        f"## {concept['concept_ip']} — {concept['name']} ({_entries_label(concept['entry_count'], heading=True)})",
+        f"## {concept['concept_ip']} — {concept['name']} ({_entries_label(concept['entry_count'])})",
         f"understanding: {concept['understanding']}",
     ]
     if related := _related_line(concept.get("related_concepts")):
