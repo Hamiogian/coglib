@@ -60,7 +60,7 @@ def _runtime_path(workspace: Path) -> Path:
 def _check_runtime_directory(path: Path):
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
-        raise PermissionError(f"unsafe runtime directory {path}")
+        raise PermissionError(contract.STORAGE_ERROR_REASONS["unsafe_runtime_directory"].format(path=path))
     return info
 
 
@@ -148,7 +148,7 @@ class DaemonClient:
         try:
             with self._socket_lock:
                 if self._interrupted:
-                    raise ConnectionAbortedError("daemon connection interrupted")
+                    raise ConnectionAbortedError(contract.STORAGE_ERROR_REASONS["connection_interrupted"])
                 connecting = self._socket is None
                 if connecting:
                     self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -164,10 +164,10 @@ class DaemonClient:
                 with _socket_address(self.socket_path) as address:
                     self._socket.connect(address)
                 if _peer_uid(self._socket) != os.getuid():
-                    raise PermissionError("daemon peer UID does not match the current user")
+                    raise PermissionError(contract.STORAGE_ERROR_REASONS["peer_uid"])
                 with self._socket_lock:
                     if self._interrupted:
-                        raise ConnectionAbortedError("daemon connection interrupted")
+                        raise ConnectionAbortedError(contract.STORAGE_ERROR_REASONS["connection_interrupted"])
                 self._reader = self._socket.makefile("rb")
             self._socket.sendall(store.json_text({"method": method, "params": params}).encode("ascii") + b"\n")
             response = json.loads(self._reader.readline())
@@ -176,7 +176,8 @@ class DaemonClient:
             return response["result"]
         except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
             self.close()
-            raise contract.error(errors.STORAGE_ERROR, reason=f"daemon connection at {self.socket_path}: {exc}") from exc
+            reason = contract.STORAGE_ERROR_REASONS["connection"].format(socket_path=self.socket_path, error=exc)
+            raise contract.error(errors.STORAGE_ERROR, reason=reason) from exc
 
     def hello(self) -> str:
         if self.session_id is None:
@@ -250,10 +251,14 @@ def ensure_daemon_running(workspace: Path, timeout: float = 10.0, *, admin: bool
                         return running[0]
                     if (exit_code := child.poll()) not in (None, 0):
                         raise contract.error(
-                            errors.STORAGE_ERROR, reason=f"Daemon exited with status {exit_code}. See {log_path}."
+                            errors.STORAGE_ERROR, reason=contract.STORAGE_ERROR_REASONS["daemon_exit"].format(
+                                exit_code=exit_code, log_path=log_path,
+                            ),
                         )
                     time.sleep(min(0.05, remaining))
-                raise contract.error(errors.STORAGE_ERROR, reason=f"Daemon startup timed out. See {log_path}.")
+                raise contract.error(errors.STORAGE_ERROR, reason=contract.STORAGE_ERROR_REASONS["startup_timeout"].format(
+                    log_path=log_path,
+                ))
             finally:
                 if child.poll() is None:
                     Thread(target=child.wait, daemon=True).start()
@@ -267,7 +272,7 @@ def workspace_status(workspace: Path) -> dict:
     if directory is not None:
         if running := _find_daemon(ws, directory / "admin.sock"):
             with DaemonClient(running[0]) as client:
-                return client.request("admin_status")
+                return {"locale": "en", **client.request("admin_status")}
 
     libraries = pending = 0
     db_path = ws / ".coglib" / "registry.db"
@@ -281,7 +286,7 @@ def workspace_status(workspace: Path) -> dict:
                      AND r.expected_binding_generation = l.binding_generation"""
             ).fetchone()[0]
     return {
-        "running": False, "workspace": str(ws), "pid": None,
+        "running": False, "workspace": str(ws), "pid": None, "locale": contract.LOCALE,
         "workspace_fs_id": _workspace_fs_id(ws) if directory is not None else None,
         "socket": str(directory / "daemon.sock") if directory is not None else None,
         "admin_socket": str(directory / "admin.sock") if directory is not None else None,
@@ -416,7 +421,7 @@ class WorkspaceDaemon:
 
     def _check_running(self) -> None:
         if self.stopping.is_set():
-            raise contract.error(errors.STORAGE_ERROR, reason="daemon is shutting down")
+            raise contract.error(errors.STORAGE_ERROR, reason=contract.STORAGE_ERROR_REASONS["daemon_stopping"])
 
     def _bind(self, session_id: str, args: dict) -> dict:
         if "library_id" in args:
@@ -568,7 +573,7 @@ class WorkspaceDaemon:
         if method == "admin_status":
             online = self._online()
             return {
-                **self.runtime_info(), "running": True,
+                **self.runtime_info(), "running": True, "locale": contract.LOCALE,
                 "libraries_count": len(self.registry.list_libraries(online_sessions=online)),
                 "pending_requests_count": len(self.registry.list_pending_requests(online)),
             }
@@ -645,7 +650,7 @@ class _ConnectionHandler(socketserver.StreamRequestHandler):
 
         worker = Thread(target=run_tools)
         try:
-            self._reply(lambda *_: {"session_id": session_id}, {"method": "hello"})
+            self._reply(lambda *_: {"session_id": session_id, "locale": contract.LOCALE}, {"method": "hello"})
             worker.start()
             # Keep reading while a tool runs so EOF expires requests even with a busy gate.
             while (message := self._read()) is not None:

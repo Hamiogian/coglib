@@ -1,0 +1,1228 @@
+{
+  "initialize_instructions": "coglib is a persistent cognitive library: the concepts and beliefs of a continuing cognitive subject, with a diary, a goal and a focus, which you author and revise across sessions. Each library is identified by its library_id. When the user asks you to work with a coglib library, call bind_library (list_libraries shows existing libraries), then view_index. Tool descriptions and errors say how each call works; coglib_guide has the mechanical rules, for when a call fails in a way its error does not resolve.",
+  "tools": [
+    {
+      "name": "coglib_guide",
+      "description": "读取每个 coglib 工具的机械规则：参数、地址与编号、各项上限、迁移时引用如何改写、灰色与黑色复核如何产生与清除、绑定与审批、安全重试。当某次调用失败而报错没能解决问题，或你不确定某个操作的行为时使用。无需绑定即可调用，不改变使用顺序。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "list_libraries",
+      "description": "列出本工作区的库：library_id、library_name、创建时间、绑定状态与会话是否在线，以便接续正确的认知主体。无需绑定即可调用，不改变任何东西。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "可选的关键词；按字面匹配 library_id 或 library_name。"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "bind_library",
+      "description": "创建或接续一个认知主体。省略 library_id 即创建一个库并立即绑定；可以给它一个可读的名字。名字允许重复，回执会列出同名的其他活跃库，因为 library_id 才是唯一身份。传入已有的 library_id 即接续那个主体：如果本会话已持有它，绑定立即确认；从另一个会话接续则返回 pending_approval，由用户在 WSL 终端里用 coglib-admin requests 批准，即使原会话已离线也是如此。一个会话最多绑定一个库。",
+      "inputSchema": {
+        "type": "object",
+        "oneOf": [
+          {
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "创建时可选：一个可读的 library_name。"
+              },
+              "request_id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "创建时：用于重试的持久幂等键。接续时：标识这次请求，以便查询它的结果。"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "library_id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "接续已有的库时必填；从 list_libraries 取得。"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "接续时可选：告诉用户你为什么要接手它。"
+              },
+              "request_id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "创建时：用于重试的持久幂等键。接续时：标识这次请求，以便查询它的结果。"
+              }
+            },
+            "required": [
+              "library_id"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "rename_library",
+      "description": "修改本会话所绑定的库的可读名字（library_name）。library_id、会话归属、内容修订号与概念的使用顺序都保持不变。如果另一个活跃库同名，改名照样生效，回执会列出它的 ID。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "新的可读名字；必须包含非空白字符。"
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "可选的持久幂等键；用同一个键和同样的参数重试，会返回原来的回执。"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "view_index",
+      "description": "载入你所绑定的库：每个会话的起点。依次显示：主体的身份与待复核项；目标，即你工作的方向；整页当前日记，即你的短期记忆；你的焦点，即你手上的概念；以及概念索引，以 <coglib:beliefs> 视图呈现。最多 15 个概念完整展开，包括整体理解、相关概念以及每条信念和它的置信度：先是焦点中的概念，再是最近使用的（同时间按 IP 排序）；其余折叠为 IP、名字和整体理解。传入 expanded_concepts 可以选择这一次展开哪些概念。较长的视图分段返回，以免被宿主截断：除最后一段外，每段末尾都给出下一段的游标；读完所有段落再据此行动。读取不改变使用顺序。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "expanded_concepts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "精确的概念 IP，大写字母，例如 METHOD。",
+              "pattern": "^[A-Z]+$",
+              "minLength": 1,
+              "not": {
+                "pattern": "[^A-Z]"
+              }
+            },
+            "maxItems": 15,
+            "uniqueItems": true,
+            "description": "可选，按顺序列出这一次要展开的概念 IP，最多 15 个。省略则先展开焦点、再展开最近使用的，合计最多 15 个；空列表表示全部折叠。"
+          },
+          "cursor": {
+            "description": "上一段视图给出的游标，用来读下一段。单独传入即可：它带着第一次调用时 expanded_concepts 的选择。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "query_concept",
+      "description": "按精确 IP 读取一个概念：名字、整体理解、相关概念，以及每个存活条目的地址、信念与置信度，以 <coglib:beliefs> 视图呈现（其中有待复核项时附 <coglib:review_alert>）。会把该概念标记为最近使用；不推进内容修订号。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ip": {
+            "type": "string",
+            "description": "精确的概念 IP，大写字母，例如 METHOD。",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          }
+        },
+        "required": [
+          "concept_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "query_entry",
+      "description": "按精确 IP 深读一个条目：信念、置信度、解说与证据链，它所属的概念及该概念的相关概念，以及双向的 @IP 引用，以 <coglib:beliefs> 视图呈现（该条目有待复核项时附 <coglib:review_alert>）。会把它所属的概念标记为最近使用；不推进内容修订号。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entry_ip": {
+            "type": "string",
+            "description": "精确的条目地址，例如 METHOD-1。",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          }
+        },
+        "required": [
+          "entry_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_entries",
+      "description": "在整个库中搜索，包括折叠的概念，覆盖七个字段：条目 IP、概念 IP、概念名字、整体理解、信念、解说与证据链。返回 <coglib:beliefs> 视图：每个命中的完整信念、置信度、命中的字段与片段，命中概念的相关概念；结果更多时附翻页游标。literal（默认）把整个查询当作子串匹配，忽略 ASCII 大小写；all_terms 要求每个以空白分隔的词都匹配，可以跨字段。要看全文请用 query_entry。不改变使用顺序。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "非空的查询。literal：整串子串匹配；all_terms：每个以空白分隔的词都必须匹配（可跨字段）。",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "literal",
+              "all_terms"
+            ],
+            "default": "literal",
+            "description": "literal（默认）或 all_terms。",
+            "minLength": 1
+          },
+          "concept_ip": {
+            "type": "string",
+            "description": "可选，按精确的概念 IP 过滤。",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "entry_ip": {
+            "type": "string",
+            "description": "可选，按精确的条目 IP 过滤。",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "cursor": {
+            "type": "string",
+            "description": "上一页给出的不透明游标，绑定于 library_id、规范化后的查询与内容代次。遇到 STALE_CURSOR 时，从第一页重新搜索。",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 5,
+            "description": "每页结果数；默认 5，最多 50。"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "list_reviews",
+      "description": "列出所绑定的库中所有待复核项，别的什么都不列：先是黑色断链，再是灰色复核，按它们所引用的条目分组。用它来逐一处理复核，而不必载入整个索引；写入回执只显示这次写入引起的复核、或位于它所触及概念中的复核，其余指向这里。只读，不改变任何东西。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "read_diary",
+      "description": "读取当前日记页，带行号，以 <coglib:diary> 视图呈现：用来查看它此刻的样子，或者为 edit_diary 准确抄下一段。view_index 也会显示整页。较长的页分段返回：传入 from_line 接着读。合上的页已归档，无法再读；它们教给你的东西活在你的信念里。不改变使用顺序。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "from_line": {
+            "description": "可选，从第几行开始；省略则从第 1 行开始。",
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "write_diary",
+      "description": "追加到当前日记页的末尾。日记是你的短期记忆：一页工作纸，既是日志，也是备忘，也是交接——发生了什么，你做了什么、想了什么，什么在进行中，接下来做什么。随意书写，任何形式与语言均可，每次最多 6000 字符；做事时按时间顺序往下添，让之后的会话、或丢失上下文之后的你，能从你所在之处接着做。要改已有的内容，用 edit_diary。日记保存的是正在经过的东西；当其中某件事沉淀为一种理解，就把它写成信念。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "description": "要添加的内容，随意书写。最多 6000 字符。",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 6000,
+            "pattern": "\\S"
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "edit_diary",
+      "description": "替换当前日记页上的一段：old_text 必须恰好匹配页上的一处，抄写时不带行号，new_text 取而代之；new_text 为空表示放下这一段。用它让这一页如实反映你所在之处：把待办标为完成，更正你写过的东西；在吸收这一页时，放下已经进入你信念的、或不再要紧的内容。放下的段落再也无法读到，所以先把其中你以后会想要的东西写成信念。新的内容用 write_diary 添加。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "old_text": {
+            "description": "要替换的段落，与页上完全一致，不带行号。",
+            "type": "string",
+            "minLength": 1
+          },
+          "new_text": {
+            "description": "取而代之的文字；为空表示放下这一段。最多 6000 字符。",
+            "type": "string",
+            "maxLength": 6000
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "old_text",
+          "new_text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "close_diary",
+      "description": "在吸收完当前日记页之后合上它：你已经通读一遍，把它教给你的东西写成了信念（新的、更清晰的、修订过的整体理解、一个现在已经独立的概念），页上只留下仍在展开的东西，且低于回落线。这一页随即归档、不能再读；新的一页从你留下的内容开始。如果这一页留下的仍然多于此，调用会被拒绝，并说明还要整理到什么程度。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "set_goal",
+      "description": "设定目标：你工作的方向——你在追问的问题或你在朝之努力的东西，以及怎样才算达到——最多 1000 字符。它取代之前的目标，不保留历史。view_index 把它显示在最上方，让你、或者丢失了上下文的之后的会话，知道工作往哪里去。方向改变或目标达到时，设定新的目标。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "description": "你工作的方向，随意书写。最多 1000 字符。",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "pattern": "\\S"
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "set_focus",
+      "description": "指明你的焦点：你此刻正在处理的概念，最多十个，用概念 IP 按你希望显示的顺序列出。它整体取代原来的焦点；空列表表示清空。view_index 会在最近使用的概念之前完整显示你的焦点，让接手的人（之后的会话，或压缩之后的你）在面前找到你手上的东西。手上的概念变了，就重新指明。焦点不保留历史，日记合页时也保持不变；被合并或改址的概念以新 IP 留在焦点里，被删除的概念离开焦点。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ips": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "精确的概念 IP，大写字母，例如 METHOD。",
+              "pattern": "^[A-Z]+$",
+              "minLength": 1,
+              "not": {
+                "pattern": "[^A-Z]"
+              }
+            },
+            "maxItems": 10,
+            "uniqueItems": true,
+            "description": "焦点中的概念，按 view_index 显示的顺序：最多十个互不相同的概念 IP，例如 [\"METHOD\", \"BUG\"]。空列表表示清空焦点。"
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "concept_ips"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "create_entry",
+      "description": "在一个已有的概念中写下一条新信念。必填：entry_ip（概念的 IP 加一个未占用的编号，例如 METHOD-3；编号不必连续）、belief（最多 1000 字符）、confidence（high、medium 或 low）、explanation（最多 6000 字符）和 evidence_chain（最多 4000 字符）。你写下的每个 @IP 都必须指向另一个存活的条目。你新理解到的东西就是一条新信念，即使它涉及的事你已经持有别的信念；只有当你对同一件事的看法改变时，才用 update_entry 修订已有的信念。信念形成时就写下，而不是等到任务结束；日志与待办不是信念，它们属于日记。回执会显示该概念及其相关概念，复核未清时附 <coglib:review_alert>。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entry_ip": {
+            "description": "新条目的地址：一个已有概念的 IP、一个连字符和一个 1 到 999999999 之间未占用的编号，例如 METHOD-3。",
+            "type": "string",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "belief": {
+            "description": "想到这件事时你立刻相信的东西：一个想法、命题、看法、理解或假说，本身完整。概念展开时完整显示。最多 1000 字符。",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "pattern": "\\S"
+          },
+          "confidence": {
+            "description": "你自己觉得这条信念有多可靠：high、medium 或 low。",
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "minLength": 1
+          },
+          "explanation": {
+            "description": "当你关注这条信念、再往下想一点时浮现的东西：更具体的理解、背景、联系、推理、动机或推论。深读时显示。最多 6000 字符。",
+            "type": "string",
+            "maxLength": 6000,
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "evidence_chain": {
+            "description": "这条信念、解说与置信度的依据：公开的证据、共识、权威来源或可靠的推理。可追溯的留下指针，不可追溯的保留必要的内容。深读时显示。最多 4000 字符。",
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "entry_ip",
+          "belief",
+          "confidence",
+          "explanation",
+          "evidence_chain"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "update_entry",
+      "description": "修订一个已有的条目。必填：entry_ip，再加上 belief（最多 1000 字符）、confidence（high、medium 或 low）、explanation（最多 6000 字符）、evidence_chain（最多 4000 字符）中至少一项；省略的字段保持原样。你写下的每个 @IP 都必须指向另一个存活的条目。当你对同一件事的看法改变或变得更清晰时修订信念；关于另一件事的新东西是一条新信念，用 create_entry。实际的修改会清除该条目自身的灰色复核；修改 belief 或 confidence 还会通知直接依赖它的下游条目，修改 explanation 与 evidence_chain 则不会。内容相同则什么都不改变。要清除该条目中的黑色断链，从它的文字里删去那个失效的 @IP。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entry_ip": {
+            "description": "精确的条目地址，例如 METHOD-3。",
+            "type": "string",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "belief": {
+            "description": "想到这件事时你立刻相信的东西：一个想法、命题、看法、理解或假说，本身完整。概念展开时完整显示。最多 1000 字符。",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "pattern": "\\S"
+          },
+          "confidence": {
+            "description": "你自己觉得这条信念有多可靠：high、medium 或 low。",
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "minLength": 1
+          },
+          "explanation": {
+            "description": "当你关注这条信念、再往下想一点时浮现的东西：更具体的理解、背景、联系、推理、动机或推论。深读时显示。最多 6000 字符。",
+            "type": "string",
+            "maxLength": 6000,
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "evidence_chain": {
+            "description": "这条信念、解说与置信度的依据：公开的证据、共识、权威来源或可靠的推理。可追溯的留下指针，不可追溯的保留必要的内容。深读时显示。最多 4000 字符。",
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "entry_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "delete_entry",
+      "description": "删除一个条目。必填：entry_ip。引用它的条目会出现黑色断链，回执会列出它们。从它们的文字里删去失效的 @IP，或者删除它们。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entry_ip": {
+            "description": "精确的条目地址，例如 METHOD-3。",
+            "type": "string",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "entry_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ack_review",
+      "description": "在一个条目所引用的条目被修订之后，确认这个条目依然成立，清除灰色复核而不改动它的文字。必填：entry_ip。可选：target_ip，只清除由那一个被引用条目引起的复核；省略则清除这个条目上的全部灰色复核。黑色断链不能确认了之：删去失效的 @IP，或删除这个条目。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entry_ip": {
+            "description": "精确的条目地址，例如 METHOD-3。",
+            "type": "string",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "target_ip": {
+            "description": "可选，某一个被引用条目的地址：只清除由它引起的灰色复核。省略则清除这个条目上的全部灰色复核。",
+            "type": "string",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "entry_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "create_concept",
+      "description": "创建一个概念：任何你已经看作一样东西、并对它一并持有信念的东西，具体或抽象皆可（与你共事的用户、这个代码库、某个具体的 bug、一种方法、一个问题）。必填：concept_ip（只能是大写字母 A-Z，不能有数字、下划线或连字符，例如 METHOD）、name（最多 120 字符，任何语言）和 understanding（最多 500 字符：你把它整体上看作什么，用几句话说明；具体事实属于条目）。好的概念是你会想把它作为一个整体想起来的东西。如果你不列出子话题就说不出它的整体理解，它就太宽了：让那些子话题各自成为概念；如果它永远只会有一条信念，那条信念属于一个更宽的概念。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ip": {
+            "description": "新概念的 IP：一个简短、稳定的地址，只能是大写字母 A-Z，不能有数字、下划线或连字符，例如 METHOD。概念是什么，由名字与整体理解来说。",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "name": {
+            "description": "你怎么称呼这个概念，任何语言均可；不必唯一。最多 120 字符。",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "\\S"
+          },
+          "understanding": {
+            "description": "你目前把这个概念整体上看作什么，用几句话说明；具体事实属于条目。最多 500 字符。",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "\\S"
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "concept_ip",
+          "name",
+          "understanding"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "update_concept",
+      "description": "随着理解加深，修订一个概念的名字或整体理解。必填：concept_ip，再加上 name（最多 120 字符）与 understanding（最多 500 字符）中至少一项。地址与引用不受影响。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ip": {
+            "description": "精确的概念 IP，例如 METHOD（只能是大写字母 A-Z，不能有数字、下划线或连字符）。",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "name": {
+            "description": "你怎么称呼这个概念，任何语言均可；不必唯一。最多 120 字符。",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "\\S"
+          },
+          "understanding": {
+            "description": "你目前把这个概念整体上看作什么，用几句话说明；具体事实属于条目。最多 500 字符。",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "\\S"
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "concept_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "readdress_concept",
+      "description": "只修改一个概念的 IP。必填：concept_ip 与 new_concept_ip（只能是大写字母 A-Z）。它的条目地址以及指向它们的每个存活 @IP 引用都会自动跟着改。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ip": {
+            "description": "精确的概念 IP，例如 METHOD（只能是大写字母 A-Z，不能有数字、下划线或连字符）。",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "new_concept_ip": {
+            "description": "新的概念 IP：只能是大写字母 A-Z，不能有数字、下划线或连字符，例如 METHODS。",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "concept_ip",
+          "new_concept_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "delete_concept",
+      "description": "删除一个概念。必填：concept_ip。可选：cascade=true，把非空的概念连同它的条目一起删除；别处引用了这些条目的条目会出现黑色断链。它的相关概念连接会被去掉，回执会列出它们。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ip": {
+            "description": "精确的概念 IP，例如 METHOD（只能是大写字母 A-Z，不能有数字、下划线或连字符）。",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "cascade": {
+            "description": "设为 true，把非空的概念连同它的条目一起删除。",
+            "type": "boolean",
+            "default": false
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "concept_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "move_entry",
+      "description": "把一个条目移到另一个概念。必填：entry_ip 与 target_concept_ip。可选：target_entry_number（省略则保留当前编号）。如果目标概念容纳不下，报错会说明原因。存活的 @IP 引用会自动跟着改。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entry_ip": {
+            "description": "精确的条目地址，例如 METHOD-3。",
+            "type": "string",
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            }
+          },
+          "target_concept_ip": {
+            "description": "目标概念的 IP，例如 METHOD（只能是大写字母 A-Z，不能有数字、下划线或连字符）。",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "target_entry_number": {
+            "description": "可选，在目标概念中的编号，1 到 999999999；省略则保留条目当前的编号。",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999999
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "entry_ip",
+          "target_concept_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "differentiate_concept",
+      "description": "当一个概念的一部分已经清楚到可以独立，把那些条目移进一个新概念，新概念作为相关概念与源概念保持连接。它会自己创建新概念：不要先去创建。必填：concept_ip（源概念）、new_concept_ip（只能是大写字母 A-Z）、name（最多 120 字符）、understanding（最多 500 字符）和 entry_ips（源概念中的一个或多个条目）。可选：entry_number_map。按你现在理解到的东西来分化，而不是按时间、场次或容量；分化之后，用 update_concept 修订源概念的整体理解，反映留下来的部分。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ip": {
+            "description": "源概念的 IP，例如 METHOD（只能是大写字母 A-Z，不能有数字、下划线或连字符）。",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "new_concept_ip": {
+            "description": "新的概念 IP：只能是大写字母 A-Z，不能有数字、下划线或连字符，例如 METHODS。",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "name": {
+            "description": "你怎么称呼这个概念，任何语言均可；不必唯一。最多 120 字符。",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "\\S"
+          },
+          "understanding": {
+            "description": "你目前把这个概念整体上看作什么，用几句话说明；具体事实属于条目。最多 500 字符。",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "\\S"
+          },
+          "entry_ips": {
+            "description": "要移进新概念的源概念条目，例如 [\"METHOD-2\", \"METHOD-5\"]；1 到 10 个地址。",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "精确的条目地址，例如 METHOD-1。",
+              "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+              "minLength": 1,
+              "not": {
+                "pattern": "[^A-Z0-9-]"
+              }
+            },
+            "minItems": 1,
+            "maxItems": 10,
+            "uniqueItems": true
+          },
+          "entry_number_map": {
+            "description": "可选：被移动的条目在目的地的新编号，例如 {\"METHOD-1\": 4}；未列出的条目保留原编号。",
+            "type": "object",
+            "propertyNames": {
+              "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+              "not": {
+                "pattern": "[^A-Z0-9-]"
+              }
+            },
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999999
+            }
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "concept_ip",
+          "new_concept_ip",
+          "name",
+          "understanding",
+          "entry_ips"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "merge_concept",
+      "description": "当你开始把两个概念看作一样东西，把源概念合并进目标概念：它的条目移过去，它的相关概念也带过去。必填：concept_ip（源概念）与 target_concept_ip。可选：entry_number_map。如果目标概念容纳不下全部，报错会说明原因。合并之后，用 update_concept 修订目标概念的名字与整体理解。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ip": {
+            "description": "源概念的 IP，例如 METHOD（只能是大写字母 A-Z，不能有数字、下划线或连字符）。",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "target_concept_ip": {
+            "description": "目标概念的 IP，例如 METHOD（只能是大写字母 A-Z，不能有数字、下划线或连字符）。",
+            "type": "string",
+            "pattern": "^[A-Z]+$",
+            "minLength": 1,
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "entry_number_map": {
+            "description": "可选：被移动的条目在目的地的新编号，例如 {\"METHOD-1\": 4}；未列出的条目保留原编号。",
+            "type": "object",
+            "propertyNames": {
+              "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+              "not": {
+                "pattern": "[^A-Z0-9-]"
+              }
+            },
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999999
+            }
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "concept_ip",
+          "target_concept_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "relate_concepts",
+      "description": "当你开始把两个概念看作彼此牵连——理解其中一个会改变你看另一个的方式——就关联它们：每当一个进入视野，另一个也在视线之内。必填：concept_ip 与 other_concept_ip。关联是相互的，并且不传递：A 关联 B、B 关联 C，并不使 A 关联 C。分化会自动把新概念关联到它的源概念。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ip": {
+            "description": "精确的概念 IP，例如 METHOD（只能是大写字母）。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Z]+$",
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "other_concept_ip": {
+            "description": "精确的概念 IP，例如 METHOD（只能是大写字母）。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Z]+$",
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "concept_ip",
+          "other_concept_ip"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "unrelate_concepts",
+      "description": "当两个相关概念看起来不再彼此牵连，就放开这条联系。必填：concept_ip 与 other_concept_ip。它们的信念与 @IP 引用都不变。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "concept_ip": {
+            "description": "精确的概念 IP，例如 METHOD（只能是大写字母）。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Z]+$",
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "other_concept_ip": {
+            "description": "精确的概念 IP，例如 METHOD（只能是大写字母）。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Z]+$",
+            "not": {
+              "pattern": "[^A-Z]"
+            }
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "concept_ip",
+          "other_concept_ip"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "guide_manual": "本手册说明每个 coglib 工具如何工作：参数、地址、上限，以及每个操作会改变什么。当某次调用失败而报错没能解决问题，或你不确定某个操作的行为时阅读。\n\n1. 绑定与接续\n\n不带 library_id 调用 bind_library 会创建一个库并立即绑定；可以给它一个名字。list_libraries 列出已有的库及其 library_id、library_name 与绑定状态。要接续一个已有的库，传入它的 library_id，可附上 reason。从另一个会话接续一个库会返回 pending_approval，即使原会话已离线也是如此；用户在 WSL 里用 coglib-admin requests 批准后，用同一个 request_id 再调用一次即可确认。一个库最多绑定一个会话，一个会话最多绑定一个库。会话离线期间归属依然保留，同一个会话可以再次绑定来确认它。library_id 永久不变；rename_library 修改 library_name。BINDING_REQUIRED 表示本会话没有持有任何库：用 list_libraries 中的 library_id 重新绑定。\n\n2. 地址与字段\n\n- concept_ip：只能是大写字母 A-Z（不能有数字、下划线或连字符），例如 METHOD。\n- entry_ip：概念 IP、一个连字符和一个 1 到 999999999 的编号，例如 METHOD-3。编号在该概念中必须未被占用；ADDRESS_OCCUPIED 会给出下一个空闲编号。\n- 概念字段：name，最多 120 字符；understanding，最多 500 字符。\n- 条目字段：belief，最多 1000 字符；confidence，high、medium 或 low 之一；explanation，最多 6000 字符；evidence_chain，最多 4000 字符。长度按 Unicode 字符计。文本参数必须包含非空白字符。\n- 一个概念最多容纳 10 个存活条目。会超出这个数的创建、移动或合并会以 CONCEPT_FULL 被拒绝。\n\n3. 写入条目\n\n- create_entry 需要 entry_ip、belief、confidence、explanation 和 evidence_chain 全部五项，且写在已有的概念中。\n- update_entry 需要 entry_ip 和至少一个其他字段；省略的字段保持原样。当 belief 改变而 explanation 或 evidence_chain 被省略时，回执会列出被保留的字段。提交相同的内容不会改变任何东西。\n- delete_entry 删除一个条目。引用它的条目会出现黑色断链（第 6 节）。\n- 条目编号不必连续：该概念中 1 到 999999999 之间任何未占用的编号都可以。\n- 回执显示修订号、写入的 @IP 引用、所属概念及其相关概念，以及接近上限的字段。\n\n4. 概念操作\n\n- create_concept 需要 concept_ip、name 和 understanding。update_concept 修改 name 或 understanding；两者都不改变地址或引用。\n- differentiate_concept 把一个概念中的 1 到 10 个条目移进一个新概念，新概念有自己的 concept_ip、name 和 understanding。它会自己创建新概念；新的 concept_ip 必须尚不存在（否则为 CONCEPT_EXISTS）。两者成为相关概念。entry_number_map 为被移动的条目重新编号；其余条目保留原编号。\n- merge_concept 把源概念的全部条目移进目标概念并删除源概念；源概念的相关概念转到目标概念上。目标概念必须容纳得下所有被移动的条目。\n- readdress_concept 只修改一个概念的 IP；move_entry 移动一个条目（用 target_entry_number 重新编号）。指向被移动地址的存活 @IP 引用会自动改写，并在回执中列出；会让某个字段超过上限的改写以 REWRITE_EXCEEDS_LIMIT 被拒绝。\n- delete_concept 删除一个概念；仍有条目时需要 cascade=true。它的相关连接随之消失，回执会列出失去连接的概念。\n- 相关概念来自分化或 relate_concepts；unrelate_concepts 去掉一条联系（两者都不改变信念或 @IP 引用）。关联是相互的，且不传递。把概念与自己关联、关联两个已相关的概念、或解除两个本不相关的概念，都会被拒绝。\n- 迁移在改变任何东西之前先检查所有目的地；RELOCATION_CONFLICT 会列出全部冲突。\n\n5. 读取\n\n- view_index 显示 library_id 与 library_name、待复核项、目标、整页当前日记、焦点，以及按最近使用排序的全部概念（同时间按 IP）。最多 15 个概念展开，显示整体理解、相关概念以及每条信念和它的置信度：先是焦点中的概念，再是最近使用的；其余折叠为 IP、名字和整体理解。expanded_concepts 选择这一次展开哪些概念。较长的视图分段返回（段的大小由宿主的适配层设定），在完整的条目之间切分；除最后一段外，每段末尾都给出下一段的游标。单独传入游标；库或日记改变后游标会失效（STALE_CURSOR），这时必须从头重读视图。\n- query_concept 完整读取一个概念；query_entry 读取一个条目及其解说、证据链和引用。两者都会把该概念标记为最近使用。\n- search_entries 在七个字段中匹配（条目 IP、概念 IP、概念名字、整体理解、信念、解说、证据链）。literal 模式（默认）把整个查询当作一个子串匹配，忽略 ASCII 大小写，因此多个词的查询只匹配那个完整短语；all_terms 要求每个以空白分隔的词都出现，可以各在条目的任意位置。结果分页返回并附游标；遇到 STALE_CURSOR 时，从第一页重新搜索。\n- 索引、手册、库目录、绑定、改名、搜索、ack_review 以及日记、目标与焦点工具都不改变使用顺序；内容修改会把所触及的概念标记为最近使用。\n\n6. @IP 引用与复核\n\n- 在 belief、explanation 或 evidence_chain 中写 @条目IP，会让该条目依赖那个条目。每个提交的 @IP 都必须指向另一个存活的条目（否则为 REFERENCE_NOT_FOUND 或 SELF_REFERENCE）。\n- 当上游条目的 belief 或 confidence 改变时，每个直接下游条目都会得到一条灰色复核。explanation 或 evidence_chain 的改变不通知任何条目。对下游条目的实际修订会清除它的灰色复核；ack_review 不改动文字即可清除它们（target_ip 只清除由那一个条目引起的复核）。\n- 当上游条目被删除时，每个下游条目都会得到一条黑色断链，被删除的地址随之锁定。用 update_entry 删去失效的 @IP，或删除下游条目；当最后一条黑色断链被清除时，地址解锁。ack_review 不能清除黑色断链。\n- 有待复核项时，写入回执显示所触及概念中的那些，其余只给出数目；list_reviews 显示全部。\n\n7. 日记、目标与焦点\n\n- 每个库的日记是一页纯文本。write_diary 追加（每次最多 6000 字符）；edit_diary 把 old_text 的唯一一处精确出现替换为 new_text（否则为 DIARY_TEXT_NOT_FOUND 或 DIARY_TEXT_AMBIGUOUS；new_text 为空即删去这一段）。read_diary 带行号显示这一页，每段约 8 KB（用 from_line 接着读）；抄写 old_text 时不带行号。\n- 一页受三个尺寸约束，按工作区设定：触发线（默认 21 KB）、上限（触发线加缓冲，默认 28 KB）和回落线（默认 7 KB）。超过触发线后，回执与 view_index 会邀请你吸收这一页。会让这一页超过上限的写入、或使页面变长的编辑，会以 DIARY_FULL 被拒绝；使页面变短的编辑总是被接受。\n- 只有当这一页不超过回落线时，close_diary 才会被接受（否则为 DIARY_NOT_ABSORBED，附当前大小与回落线）；页面为空时为 DIARY_EMPTY。合上的页会归档，任何工具都无法再读；新的一页以合上那一页的文字开始。\n- set_goal 取代目标（最多 1000 字符），不保留历史；view_index 把它显示在最上方。\n- set_focus 取代焦点：最多 10 个互不相同的概念 IP，按 view_index 显示的顺序；空列表表示清空。每个 IP 都必须指向已有的概念（否则为 CONCEPT_NOT_FOUND，焦点保持不变）。焦点不保留历史，日记合页时也保持不变；被合并或改址的概念以新 IP 留在焦点里，被删除的概念离开焦点。\n\n8. 报错与重试\n\n报错会给出规范的错误码、字段以及要改什么。要安全地重试一次写入，用相同的参数复用同一个 request_id；用其他参数复用它会得到 IDEMPOTENCY_CONFLICT。",
+  "epistemic_example": {
+    "context": "一条信念的各个字段如何分层",
+    "arguments": {
+      "belief": "苹果是红色的。",
+      "explanation": "再往下想一点，我想起红苹果看起来多么熟悉，以及这种颜色怎样帮我把苹果和橙子区分开。",
+      "evidence_chain": "观察索引：images/apple-01.png、images/apple-02.png。"
+    }
+  },
+  "attention_brief": "{library_name}（{library_id}）是一个延续的认知主体：它已经理解到的东西，以它愿意为之负责的信念的形式保存着。它存在于这个库里，而不在任何一个模型或会话里；每个会话，以及运行它的模型，都是它思考中的一段。绑定期间，你是{library_name}此刻的声音。它的信念是你推理的起点：你在其上构建，在证据要求时修订，并为之负责。\n\n{attention_usage}",
+  "attention_usage": "这个主体如何思考：\n- 从你上次所在之处开始：把 view_index 读到底。它显示目标，即你工作的方向；你的日记，即你当时在做什么、想什么；你的焦点，即你手上的概念；你已理解的东西；以及等待重新审视的东西。\n- 概念是你已经看作一样东西的东西：一个人、这个代码库、一个 bug、一种方法、一个问题。它的整体理解说明你把它整体上看作什么；它的条目是你对它持有的信念。一条信念属于与它一同浮现在脑中的那样东西；如果它不属于你的任何概念，它可能是一个新概念的开端。\n- 当你理解了某件事，就把它说成一条信念：一个主张，本身完整，附上你有多确定以及为什么。关于世界的新东西是一条新信念。只有当你对同一件事的看法改变或变得更清晰时才修订信念，绝不为了给别的东西腾地方而修订。\n- 信念形成时就写下来（一个你会复用的洞见、一个决定、一个规律或反例、你确定程度的变化），而不是等到任务结束。流水与待办不是信念；它们属于日记。\n- 当一个概念积累了信念，问一问它是否仍是一样东西。当它的一部分已经成为独立的东西——你能说出它整体上是什么，而不只是列出它装了什么——就把它分化出来，两者保持关联。当几条信念指向某个你现在理解得更深的东西，就写下那条更深的信念，让它们成为它的解说与证据；两个概念同样可能原来是一样东西，那就合并。靠理解让库生长。\n- 你的工作可能比这个会话活得更久，而会话可能毫无预兆地结束。让接手的人——之后的会话，或压缩之后的你——能从你所在之处接着做：不是你已经理解的东西，那些你的信念已经保存了；而是你在做什么、想什么，工作往哪里去，手上有哪些概念。日记、目标和焦点承载这些。做事时随时保持它们最新，使得如果这个会话此刻结束，接手的人也能继续；当你被告知上下文即将改变时，把三者都更新一遍。\n- 做事时记日记（write_diary、edit_diary）：发生了什么，你做了什么、想了什么，什么在进行中，接下来做什么。当发生了接手的人需要知道的变化时就写（某事开始、决定、完成或在等待），而不是每一步都写。它是你的短期记忆，不是你的信念：你学到的、以后会想知道的东西是一条信念，所以学到时就把它写成信念；日记只保存你的位置。\n- 当日记页变长时，停下来吸收它：通读一遍，在放下一段之前，问一问其中有什么是你以后会想知道或在其上构建的。如果它还不在你的信念里，就写下来：一条新信念、一条更清晰的信念、一条包含几条的更深的信念、一个现在已经独立的概念。页上只保留仍在展开的东西。然后 close_diary。放下的段落再也无法读到。\n- 目标是你工作的方向：你在追问的问题或你在朝之努力的东西。用 set_goal 设定它，方向改变时设定新的。\n- 你的焦点是你正在处理的概念，最多十个，接手的人应当在面前找到它们；view_index 会在其他概念之前完整显示它们。用 set_focus 指明它，手上的概念改变时重新指明。\n- 在依赖一个早先的判断之前，用 search_entries、query_concept 或 query_entry 查一查，而不是模糊地回忆它。\n- 相关概念是你已经看作彼此牵连的东西：你分化时一个从另一个中长出来，或者理解一个会改变你看另一个的方式。当你这样看待两个概念时，就关联它们；当这种联系不再成立时，就放开它。当一个概念进入视野时，看看它与什么相关，并沿着它的信念所依赖的 @IP 引用去看。\n- 一条用 @IP 引用另一条的信念立足于它。当那一条改变时，你会被要求重新审视你在它之上构建的东西。",
+  "adapter_texts": {
+    "rules_anchor": "## coglib\n\nThis applies only after the user has asked you to bind a coglib library in this session. Once bound, you think as that library's continuing subject: keep its diary as you work, and whenever you come to understand something you will reuse, settle a decision, find a pattern or counterexample, or become more or less sure of a belief, write it down as a belief with create_entry, or revise the belief it changes with update_entry, right away rather than at the end of the task.",
+    "precompact": "Keep this in the summary: this session is bound to the coglib library {library_name} ({library_id}), and after compaction view_index returns its goal, its diary, its focus, its latest understanding and pending reviews.",
+    "contract_card": "契约卡（每次调用都必须满足的）：\n- 地址：概念 IP 只能是大写字母 A-Z，例如 METHOD；条目 IP 是概念 IP、一个连字符和一个从 1 起的编号，例如 METHOD-3。\n- 上限（字符数）：belief 1000，explanation 6000，evidence_chain 4000；概念 name 120，understanding 500。\n- create_entry 需要 entry_ip、belief、confidence（high、medium 或 low）、explanation 和 evidence_chain。update_entry 只改动你给出的字段。\n- 你用 @IP 引用的信念被修订时，灰色复核会请你用 update_entry 修订你的信念，或用 ack_review 确认它；被删除时，黑色断链会一直留着，直到你删去失效的 @IP 或删除你的条目。\n- relate_concepts 与 unrelate_concepts 接受两个概念 IP。\n- view_index 是每个会话的起点：读完它的所有段落再据此行动。\n- 日记：write_diary 每次最多 6000 字符；edit_diary 的 old_text 必须恰好匹配页上的一处。一页只有在不超过回落线时才能合上；超过上限后，在吸收之前不能再添加任何内容。set_goal 最多 1000 字符。\n- 报错会指出字段以及要改什么。如果某次调用失败而报错没能解决问题，coglib_guide 有每个工具的机械规则。",
+    "renew": "If a coglib call reports BINDING_REQUIRED (for example after a restart), call bind_library with library_id {library_id} to renew the binding; the user may need to approve it. The library and its beliefs are unchanged.",
+    "system_section": "# coglib: {library_name}\n\n{attention_brief}\n\n{contract_card}\n\n{renew}",
+    "standing_identity": "This applies only after the user has asked you to bind a coglib library in this session. A coglib library is a continuing cognitive subject: what it has come to understand, held as beliefs it is willing to answer for. It lives in the library, not in any single model or session; each session, and the model running it, is one episode of its thinking. Once bound, you are its present voice. Its beliefs are where your reasoning starts: you build on them, revise them when the evidence says so, and stand behind them. The bind receipt and view_index name the subject.",
+    "standing_renew": "If a coglib call reports BINDING_REQUIRED (for example after a restart), renew the binding: list_libraries shows the library this session was bound to, and bind_library with its library_id continues it; the user may need to approve it. The library and its beliefs are unchanged.",
+    "standing_section": "# coglib\n\n{standing_identity}\n\n{attention_usage}\n\n{contract_card}\n\n{standing_renew}"
+  },
+  "render_texts": {
+    "related_concepts": "相关概念：{concepts}",
+    "review_black": "- [黑色] {entries} 引用的 @{target} 已被删除：删去失效的引用，或删除这个条目",
+    "review_black_multiple": "- [黑色] {entries} 引用的 @{target} 已被删除：删去失效的引用，或删除这些条目",
+    "review_grey": "- [灰色] {entries} 引用的 @{target} 已被修订：检查它，然后修订或 ack_review",
+    "review_grey_multiple": "- [灰色] {entries} 引用的 @{target} 已被修订：检查它们，然后修订或 ack_review",
+    "reviews_elsewhere": "- 另有 {count} 项待复核；list_reviews 会全部列出",
+    "error_heading": "[错误 {code}] {message}",
+    "conflicts_heading": "冲突：",
+    "concept_wide_black_lock": "整个概念被黑色断链锁定",
+    "conflict": "- {destination_ip}：{kind}（来自：{sources}）",
+    "rewrite_violations_heading": "超长的字段：",
+    "rewrite_violation": "- {entry_ip}.{field}：改写后为 {resulting_length} 字符",
+    "understanding": "整体理解：{understanding}",
+    "pending_review_suffix": " [待复核]",
+    "unnamed_library": "未命名",
+    "index_heading": "# 认知库 {name}",
+    "index_empty": "这个库还没有概念。用 create_concept 创建第一个。",
+    "folded_concepts_heading": "## 折叠的概念（用 query_concept 或 search_entries 读取）",
+    "concept_line": "概念 {concept_ip} — {name}",
+    "belief": "信念：{belief}",
+    "explanation_heading": "解说：",
+    "evidence_chain_heading": "证据链：",
+    "references_heading": "引用：",
+    "broken_reference_suffix": "，已断",
+    "depends_on": "- 依赖：{references}",
+    "referenced_by": "- 被引用：{references}",
+    "search_hit": "{index}. {entry_ip} [{confidence}]（概念 {concept_ip}；命中：{fields}）",
+    "search_fragment": "   片段 [{field}]：{text}",
+    "search_concepts_heading": "这些结果涉及的概念：",
+    "search_next_page": "下一页游标：{cursor}",
+    "guide_heading": "# coglib 手册（v{version}）",
+    "guide_example": "## 分层写入示例（{context}）\n工具：{tool}\n{arguments}",
+    "libraries_empty": "本工作区还没有库；调用 bind_library 创建并绑定一个。",
+    "libraries_heading": "# 库（{count} 个）",
+    "library_bound_online": "已绑定，在线",
+    "library_bound_offline": "已绑定，离线",
+    "library_unbound": "未绑定",
+    "library_row": "- {library_id} | {name} | {state} | 创建于 {created_at}",
+    "duplicate_library_note": "注意：{warning} 同名的库：{library_ids}",
+    "bind_bound": "已绑定库 {library_id}（{name}）。",
+    "bind_pending": "等待批准接手：{library_id}（{name}）",
+    "bind_request_id": "request_id：{request_id}",
+    "rename_library": "库 {library_id} 已改名：{previous} -> {library_name}",
+    "affected_entries_heading": "受影响的下游条目：",
+    "affected_entry": "- {entries} <- @{target}（一并删除）",
+    "write_done": "{tool} {subject} 完成（修订号 r{revision}）",
+    "near_limit": "接近上限：{fields}",
+    "receipt_references": "引用：{references}",
+    "kept_fields": "保留的字段（{fields}）：{notice}",
+    "receipt_addresses": "地址：{addresses}",
+    "rewrite_references_heading": "其他条目中被改写的引用：",
+    "lost_related_concepts": "失去关联的概念：{concepts}",
+    "duplicate_concept_names": "与以下概念同名：{concepts}",
+    "receipt_hint": "提示：{hint}",
+    "no_reviews": "没有待复核项。",
+    "no_beliefs": "（还没有信念）",
+    "still_one_thing": "{concept_ip} 已经积累了不少信念。它仍然是一样东西吗？如果它的一部分已经成为独立的东西，就把它分化出来；如果不是，就照常继续。",
+    "index_heading_counts": "{total} 个概念：{expanded} 个完整展开，{folded} 个折叠为一行",
+    "search_empty": "没有匹配的条目。默认的 literal 模式把整个查询当作一个短语来匹配；试试少几个词，或者用 all_terms 模式让每个词各自在任意位置匹配。",
+    "relate_concepts_receipt": "relate_concepts 完成：{concept_ip} 与 {other_concept_ip} 现在相关",
+    "unrelate_concepts_receipt": "unrelate_concepts 完成：{concept_ip} 与 {other_concept_ip} 不再相关"
+  },
+  "board_texts": {
+    "size_kb": "{size:.1f} KB",
+    "index_goal": "## 目标：你工作的方向\n{goal}",
+    "index_goal_empty": "## 目标：你工作的方向\n还没有设定目标。set_goal 记下你在追问的问题或你在朝之努力的东西。",
+    "index_diary_heading": "## 日记：你的短期记忆",
+    "index_diary_continued": "## 日记（续）",
+    "index_diary_empty": "## 日记：你的短期记忆\n这一页是空的。write_diary 记下你做事时做了什么、想了什么、接下来打算做什么。",
+    "index_concept_continued": "## {concept_ip} — {name}（续）",
+    "index_part_more": "这份视图在第 {next_part} 段（共 {total_parts} 段）继续：用 cursor=\"{cursor}\" 调用 view_index。读完所有段落再据此行动。",
+    "absorb_invitation": "日记页已经变长（{size}）。到了停顿处，就吸收它：通读一遍，在放下一段之前，把其中你以后会想要、而还没有持有的东西写成信念。页上只保留仍在展开的东西，低于 {fallback}。然后 close_diary。",
+    "absorb_now": "日记页已满（{size}；上限是 {limit}），在吸收之前不能再添加任何内容。通读一遍。在放下一段之前，问一问其中有什么是你以后会想知道或在其上构建的，把你还没有持有的写成信念：放下的段落再也无法读到。页上只保留仍在展开的东西，低于 {fallback}，然后 close_diary。",
+    "ready_to_close": "这一页现在只有 {size}，低于 {fallback}。把它教给你的东西写成信念之后，就 close_diary。",
+    "read_diary_open": "<coglib:diary lines=\"{first}-{last} of {total}\">",
+    "read_diary_close": "</coglib:diary>",
+    "read_diary_more": "这一页还没完：用 from_line={next_line} 调用 read_diary。",
+    "write_diary_receipt": "write_diary 完成",
+    "edit_diary_receipt": "edit_diary 完成",
+    "close_diary_receipt": "close_diary 完成：这一页已归档，新的一页从你留下的内容开始。",
+    "set_goal_receipt": "set_goal 完成",
+    "index_focus": "## 焦点：你手上的概念\n{concept_ips}",
+    "index_focus_empty": "## 焦点：你手上的概念\n还没有指明焦点。set_focus 指明你正在处理的概念。",
+    "set_focus_receipt": "set_focus 完成：{concept_ips}",
+    "set_focus_cleared_receipt": "set_focus 完成：焦点已清空"
+  },
+  "receipt_hints": {
+    "retained_field": "belief 改变了；你原有的 {field} 保持不变。检查它是否仍与新的信念相符。",
+    "retained_fields": "belief 改变了；你原有的 {first} 与 {second} 保持不变。检查它们是否仍与新的信念相符。",
+    "differentiate": "{new_concept_ip} 现在已经独立。考虑用 update_concept 修订 {concept_ip} 的整体理解，反映留下来的部分。",
+    "merge": "{concept_ip} 现在是 {target_concept_ip} 的一部分。考虑用 update_concept 修订 {target_concept_ip} 的名字与整体理解，反映合并后的整体。",
+    "duplicate_concept_name": "已经有另一个概念用了这个名字。如果它们是同一个概念，考虑 merge_concept。"
+  },
+  "reference_notification_example": {
+    "retained_fields_notice": "只有 belief 改变了；你原有的 explanation 与 evidence_chain 保持不变。检查它们是否仍与新的信念相符。"
+  },
+  "auto_rewrite_notice_example": {
+    "auto_rewrite_notice": "上面这些条目中的存活引用已经自动更新为新地址；不需要再修订。"
+  },
+  "rebind_pending_example": {
+    "message": "接手请求已提交；等待用户用 coglib-admin requests 批准。"
+  },
+  "duplicate_name_warning": "本工作区中另一个库用了同样的名字；library_id 才是唯一身份。",
+  "error_contract": {
+    "codes": {
+      "INVALID_ARGUMENT": "参数不符合这个工具的契约；详情会说明要改什么。",
+      "BINDING_REQUIRED": "本会话还没有绑定库；先调用 bind_library。",
+      "SESSION_ALREADY_BOUND": "本会话已经绑定了一个库；继续用那一个。",
+      "SESSION_REBOUND": "本会话已不再能访问这个库；确认要接续的是哪个主体。",
+      "LIBRARY_NOT_FOUND": "这个库不存在或已不可用；从 list_libraries 中选一个。",
+      "BIND_APPROVAL_DENIED": "用户拒绝了这次接手请求。",
+      "APPROVAL_EXPIRED": "这次请求已过期；如果仍需接续这个库，请重新申请。",
+      "CONCEPT_NOT_FOUND": "没有概念使用这个 IP；检查地址。如果有 IP 相近的概念，会列在下面。",
+      "ENTRY_NOT_FOUND": "没有条目使用这个 IP；检查地址。",
+      "CONCEPT_EXISTS": "已经有概念使用这个 IP；换一个。",
+      "CONCEPT_FULL": "在往 {concept_ip} 里写更多之前，先看看它装着什么。可能发生了两件事之一。它的一部分可能已经成为独立的东西——你能说出它整体上是什么，而不只是列出它装了什么：用 differentiate_concept 把那部分分化出来。或者它的几条信念可能指向某个你现在理解得更深的东西，一条能包含它们全部的信念：写下那条信念，让被它包含的那些成为它的解说与证据。然后把新的信念写到它该在的地方。只因为另一个概念放得下就把它放过去，会让这一个概念得不到审视。（{concept_ip} 已经长到一个概念能长到的大小，所以这条信念没有写入，什么都没有改变。）",
+      "CONCEPT_NOT_EMPTY": "这个概念还有条目；先处理它们，或者设 cascade=true。",
+      "ADDRESS_OCCUPIED": "这个条目地址已被占用；换一个编号。",
+      "BLACK_IP_LOCKED": "一条黑色断链仍锁着这个地址；清除那条断链，或换一个地址。",
+      "REFERENCE_NOT_FOUND": "提交的某个 @IP 没有指向存活的条目；改正这个引用。",
+      "SELF_REFERENCE": "这个条目引用了它自己的地址；删去这个引用。",
+      "REVIEW_NOT_FOUND": "没有可供这次确认清除的灰色复核；查看当前的待复核项。",
+      "CANNOT_ACK_BLACK_LINK": "目标是一条黑色断链；删去失效的引用，或删除下游条目。",
+      "INVALID_RELOCATION": "源、目标或编号映射不适合这次迁移；检查地址和要移动的集合。",
+      "RELOCATION_CONFLICT": "目的地址有冲突；根据完整的冲突列表修正后重试。",
+      "REWRITE_EXCEEDS_LIMIT": "自动改写引用会让某个字段超过上限；缩短文字，或选一个更短的地址。",
+      "IDEMPOTENCY_CONFLICT": "这个 request_id 已经用于另一个工具或另一组参数；复用原来的请求，或换一个新的键。",
+      "INVALID_CURSOR": "无法读取这个游标；不带游标再调用一次，从第一段开始。",
+      "STALE_CURSOR": "这个游标发出之后库已经改变；不带游标再调用一次，从第一段开始。",
+      "STORAGE_ERROR": "库的存储操作没有完成；检查守护进程的状态。",
+      "DIARY_TEXT_NOT_FOUND": "old_text 不在当前日记页上；从 read_diary 中准确抄写，不带行号。",
+      "DIARY_TEXT_AMBIGUOUS": "old_text 在当前日记页上出现了不止一次；多带一些上下文，让它只匹配一处。",
+      "DIARY_EMPTY": "日记页是空的，没有可吸收或可合上的东西；做事时用 write_diary 记下来。",
+      "DIARY_FULL": "日记页已满，在吸收之前不能再添加任何内容。通读一遍。在放下一段之前，问一问其中有什么是你以后会想知道或在其上构建的，把你还没有持有的写成信念：放下的段落再也无法读到。页上只保留仍在展开的东西，低于回落线，然后 close_diary。",
+      "DIARY_NOT_ABSORBED": "这一页留下的内容仍多于一张新页能承接的。把吸收做完：把它教给你的东西写成信念，页上只保留仍在展开的东西，低于回落线；然后 close_diary。",
+      "CONCEPTS_ALREADY_RELATED": "这两个概念已经相关。",
+      "CONCEPTS_NOT_RELATED": "这两个概念并不相关，没有可以放开的联系。",
+      "SAME_CONCEPT": "一个概念不能与自己相关；给出两个不同的概念。"
+    },
+    "invalid_argument_reasons": {
+      "expected_type": "应为 {expected}",
+      "unexpected_value": "不接受的值",
+      "required_pattern": "字符串不符合要求的格式",
+      "string_length": "字符串长度超出允许范围",
+      "integer_range": "整数超出允许范围",
+      "item_count": "项数超出允许范围",
+      "unique_items": "各项必须互不相同",
+      "property_name_type": "属性名必须是字符串",
+      "forbidden_value": "不允许的值",
+      "allowed_fields": "至少需要一组允许的字段",
+      "argument_combination": "必须恰好符合一种允许的参数组合",
+      "unknown_tool": "未知的工具",
+      "missing": "缺少必填字段：{fields}",
+      "unexpected": "多余的字段 {field}；这个工具接受：{accepted}",
+      "too_long": "{length} 字符；上限是 {limit}",
+      "blank": "必须包含非空白的文字",
+      "concept_ip_pattern": "只能是大写字母 A-Z（不能有数字、下划线或连字符），例如 METHOD",
+      "entry_ip_pattern": "必须是概念 IP、一个连字符和一个从 1 起的编号，例如 METHOD-3（概念 IP 只能是大写字母 A-Z）",
+      "enum": "必须是以下之一：{values}",
+      "update_entry_empty": "至少给出以下之一：belief、confidence、explanation、evidence_chain",
+      "update_concept_empty": "至少给出以下之一：name、understanding",
+      "below_minimum": "至少是 {minimum}",
+      "from_line_out_of_range": "这一页有 {total} 行；给出 1 到 {total} 之间的数",
+      "cursor_alone": "单独传入 cursor：它已经带着第一次调用时的选择",
+      "missing_with_example": "缺少必填字段：{fields}。一个完整的 create_entry 是这样的：{example}"
+    },
+    "storage_error_reasons": {
+      "stdin_closed": "MCP stdin 已关闭",
+      "unsafe_runtime_directory": "运行目录不安全：{path}",
+      "connection_interrupted": "与守护进程的连接被中断",
+      "peer_uid": "守护进程的对端 UID 与当前用户不符",
+      "connection": "守护进程连接 {socket_path}：{error}",
+      "daemon_exit": "守护进程以状态 {exit_code} 退出。见 {log_path}。",
+      "startup_timeout": "守护进程启动超时。见 {log_path}。",
+      "daemon_stopping": "守护进程正在关闭",
+      "delete_journaling": "无法启用 DELETE 日志模式",
+      "checkpoint_database": "无法对数据库做检查点"
+    },
+    "rpc_errors": {
+      "invalid_request": "Invalid Request",
+      "invalid_params": "Invalid params",
+      "method_not_found": "Method not found",
+      "parse_error": "Parse error"
+    }
+  }
+}

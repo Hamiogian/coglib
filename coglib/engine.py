@@ -685,11 +685,11 @@ def _relocate(db: sqlite3.Connection, args: dict, revision: int) -> tuple[dict, 
 
 
 def _retained_notice(retained: list[str], changes: dict) -> str:
-    if len(retained) == 2 and len(changes) == 1:
+    if len(retained) == 1:
+        return RECEIPT_HINTS["retained_field"].format(field=retained[0])
+    if len(changes) == 1:
         return RETAINED_FIELDS_NOTICE
-    kept = " and ".join(retained)
-    verb, pronoun = ("is", "it still fits") if len(retained) == 1 else ("are", "they still fit")
-    return f"belief changed; your existing {kept} {verb} kept unchanged. Check that {pronoun} the new belief."
+    return RECEIPT_HINTS["retained_fields"].format(first=retained[0], second=retained[1])
 
 
 def _current_page(db: sqlite3.Connection) -> sqlite3.Row:

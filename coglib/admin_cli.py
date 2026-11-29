@@ -33,6 +33,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     commands.add_parser("status", help="Show daemon and workspace status.")
+    commands.add_parser("tool-schemas", help="Print the active MCP tool schemas as JSON.")
     thresholds = commands.add_parser("diary-thresholds", help="Show or set workspace diary thresholds in bytes.")
     thresholds.add_argument("--trigger-bytes", type=int)
     thresholds.add_argument("--buffer-bytes", type=int)
@@ -159,6 +160,8 @@ def _run(args, workspace: Path):
     command = args.command
     if command == "status":
         return workspace_status(workspace)
+    if command == "tool-schemas":
+        return {"locale": contract.LOCALE, "tools": contract.tool_schemas()}
     if command == "stop-daemon":
         return stop_daemon(workspace)
     if command == "standing-section":
@@ -212,6 +215,7 @@ def _print_result(command: str, result, *, system_section: bool = False) -> None
         state = f'running (PID {result["pid"]})' if result["running"] else "stopped"
         print(_sanitize_terminal_text(result["workspace"]))
         print(f"Daemon {state}")
+        print(f'Locale {result["locale"]}')
         if result["socket"] is not None:
             print(_sanitize_terminal_text(f'Socket {result["socket"]}'))
             print(_sanitize_terminal_text(f'Admin socket {result["admin_socket"]}'))
@@ -259,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
             suffix = f" ({reason})" if reason else ""
             print(_sanitize_terminal_text(f"{exc.code} — {exc.message}{suffix}"), file=sys.stderr)
         return 1
-    if json_output:
+    if json_output or args.command == "tool-schemas":
         print(json.dumps(result, ensure_ascii=False))
     else:
         _print_result(args.command, result, system_section=getattr(args, "system_section", False))

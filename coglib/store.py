@@ -14,7 +14,7 @@ import tempfile
 from threading import Lock, RLock
 from weakref import WeakValueDictionary
 
-from .contract import error
+from .contract import STORAGE_ERROR_REASONS, error
 from .errors import IDEMPOTENCY_CONFLICT, INVALID_ARGUMENT, STORAGE_ERROR
 from .tokens import canonical_args_json
 
@@ -257,7 +257,7 @@ def open_db(path: Path, readonly: bool = False, *, rollback_journal: bool = Fals
 
 def _require_delete_journal(db: sqlite3.Connection, schema: str) -> None:
     if db.execute(f"PRAGMA {schema}.journal_mode=DELETE").fetchone()[0] != "delete":
-        raise error(STORAGE_ERROR, reason="could not enable DELETE journaling")
+        raise error(STORAGE_ERROR, reason=STORAGE_ERROR_REASONS["delete_journaling"])
 
 
 @contextmanager
@@ -323,7 +323,7 @@ def record_request(db: sqlite3.Connection, tool: str, args: dict, receipt: dict)
 def _checkpoint(db: sqlite3.Connection) -> None:
     busy, _, _ = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
     if busy:
-        raise error(STORAGE_ERROR, reason="could not checkpoint database")
+        raise error(STORAGE_ERROR, reason=STORAGE_ERROR_REASONS["checkpoint_database"])
 
 
 def remove_db_files(path: Path) -> None:

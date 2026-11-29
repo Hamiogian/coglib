@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 from pathlib import Path
 import re
 
@@ -9,8 +10,24 @@ from .errors import CoglibError, INVALID_ARGUMENT, INVALID_CURSOR
 
 _BUNDLED_CONTRACT = Path(__file__).resolve().with_name("contract.json")
 _CONTRACT_PATH = _BUNDLED_CONTRACT if _BUNDLED_CONTRACT.exists() else (Path(__file__).resolve().parent.parent / "docs" / "contract.json")
+LOCALE = os.environ.get("COGLIB_LOCALE", "en")
+if LOCALE not in ("en", "zh"):
+    raise ValueError(f"Unknown COGLIB_LOCALE {LOCALE!r}; expected 'en' or 'zh'.")
+
+
+def _merge_overlay(base: dict, overlay: dict) -> dict:
+    merged = base.copy()
+    for key, value in overlay.items():
+        original = base.get(key)
+        merged[key] = _merge_overlay(original, value) if isinstance(original, dict) and isinstance(value, dict) else value
+    return merged
+
+
 with _CONTRACT_PATH.open(encoding="utf-8") as source:
     _CONTRACT = json.load(source)
+if LOCALE == "zh":
+    with _CONTRACT_PATH.with_name("contract.zh.json").open(encoding="utf-8") as source:
+        _CONTRACT = _merge_overlay(_CONTRACT, json.load(source))
 
 SERVER_NAME = _CONTRACT["server_name"]
 SERVER_VERSION = _CONTRACT["version"]
@@ -23,6 +40,8 @@ UNBOUND_TOOLS = frozenset(_CONTRACT["unbound_tools"])
 BOUND_TOOLS = frozenset(_CONTRACT["bound_tools"])
 ERROR_CODES = _CONTRACT["error_contract"]["codes"]
 INVALID_ARGUMENT_REASONS = _CONTRACT["error_contract"]["invalid_argument_reasons"]
+STORAGE_ERROR_REASONS = _CONTRACT["error_contract"]["storage_error_reasons"]
+RPC_ERRORS = _CONTRACT["error_contract"]["rpc_errors"]
 REQUIREMENTS = _CONTRACT["confirmed_requirements"]
 BOARD_TEXTS = _CONTRACT["board_texts"]
 DEFAULT_DIARY_THRESHOLDS = {
@@ -87,6 +106,13 @@ TOOLS = [
 ]
 
 
+def tool_schemas() -> list[dict]:
+    return [
+        {"name": tool["name"], "description": tool["description"], "inputSchema": wire_input_schema(tool["inputSchema"])}
+        for tool in TOOLS
+    ]
+
+
 def build_attention_brief(library_id: str, library_name: str | None) -> str:
     """Fill the single-source attention brief that harness adapters inject."""
     return ATTENTION_BRIEF.format(library_name=library_name or library_id, library_id=library_id,
@@ -122,7 +148,7 @@ def error(code: str, **details) -> CoglibError:
 
 def format_kb(n: int) -> str:
     # A small but non-empty page reads as 0.1 KB rather than 0.0 KB.
-    return f"{max(n / 1024, 0.1 if n else 0):.1f} KB"
+    return BOARD_TEXTS["size_kb"].format(size=max(n / 1024, 0.1 if n else 0))
 
 
 def validate_diary_thresholds(trigger_bytes: int | None = None, buffer_bytes: int | None = None,
@@ -143,9 +169,9 @@ def validate_diary_thresholds(trigger_bytes: int | None = None, buffer_bytes: in
 def _schema_problem(value, schema: dict, path: str) -> tuple[str, str] | None:
     expected = schema.get("type")
     if expected is not None and type(value) is not _JSON_TYPES[expected]:
-        return path, f"expected {expected}"
+        return path, INVALID_ARGUMENT_REASONS["expected_type"].format(expected=expected)
     if "const" in schema and value != schema["const"]:
-        return path, "unexpected value"
+        return path, INVALID_ARGUMENT_REASONS["unexpected_value"]
     if "enum" in schema and value not in schema["enum"]:
         return path, INVALID_ARGUMENT_REASONS["enum"].format(values=", ".join(schema["enum"]))
     if isinstance(value, str):
@@ -154,22 +180,22 @@ def _schema_problem(value, schema: dict, path: str) -> tuple[str, str] | None:
             return path, INVALID_ARGUMENT_REASONS["too_long"].format(length=length, limit=limit)
         if (pattern := schema.get("pattern")) is not None and re.search(pattern, value) is None:
             reason = _PATTERN_REASONS.get(pattern)
-            return path, INVALID_ARGUMENT_REASONS[reason] if reason else "string does not match required pattern"
+            return path, INVALID_ARGUMENT_REASONS[reason or "required_pattern"]
         if length < schema.get("minLength", 0):
-            return path, "string length outside permitted range"
+            return path, INVALID_ARGUMENT_REASONS["string_length"]
     if type(value) is int and value < (minimum := schema.get("minimum", value)):
         return path, INVALID_ARGUMENT_REASONS["below_minimum"].format(minimum=minimum)
     if type(value) is int and value > schema.get("maximum", value):
-        return path, "integer outside permitted range"
+        return path, INVALID_ARGUMENT_REASONS["integer_range"]
     if isinstance(value, list):
         if len(value) < schema.get("minItems", 0) or len(value) > schema.get("maxItems", len(value)):
-            return path, "item count outside permitted range"
+            return path, INVALID_ARGUMENT_REASONS["item_count"]
         for index, item in enumerate(value):
             if problem := _schema_problem(item, schema.get("items", {}), f"{path}[{index}]"):
                 return problem
         # The contract uses uniqueItems only for arrays of strings.
         if schema.get("uniqueItems") and len(set(value)) != len(value):
-            return path, "items must be unique"
+            return path, INVALID_ARGUMENT_REASONS["unique_items"]
     if isinstance(value, dict):
         if missing := [name for name in schema.get("required", ()) if name not in value]:
             fields = ", ".join(missing)
@@ -183,7 +209,7 @@ def _schema_problem(value, schema: dict, path: str) -> tuple[str, str] | None:
         for name, item in value.items():
             field = f"{path}.{name}"
             if type(name) is not str:
-                return field, "property name must be a string"
+                return field, INVALID_ARGUMENT_REASONS["property_name_type"]
             if problem := _schema_problem(name, schema.get("propertyNames", {}), field):
                 return problem
             item_schema = properties.get(name, additional)
@@ -195,20 +221,20 @@ def _schema_problem(value, schema: dict, path: str) -> tuple[str, str] | None:
                 return problem
     if "not" in schema and _schema_problem(value, schema["not"], path) is None:
         reason = _PATTERN_REASONS.get(schema.get("pattern"))
-        return path, INVALID_ARGUMENT_REASONS[reason] if reason else "forbidden value"
+        return path, INVALID_ARGUMENT_REASONS[reason or "forbidden_value"]
     if "anyOf" in schema and all(_schema_problem(value, branch, path) for branch in schema["anyOf"]):
-        return path, "at least one allowed set of fields is required"
+        return path, INVALID_ARGUMENT_REASONS["allowed_fields"]
     if "oneOf" in schema:
         matches = sum(_schema_problem(value, branch, path) is None for branch in schema["oneOf"])
         if matches != 1:
-            return path, "expected exactly one allowed argument combination"
+            return path, INVALID_ARGUMENT_REASONS["argument_combination"]
     return None
 
 
 def validate_tool_args(tool_name: str, args: dict) -> dict:
     """Validate supplied arguments without inserting defaults or altering values."""
     if not isinstance(tool_name, str) or tool_name not in _SCHEMAS:
-        raise error(INVALID_ARGUMENT, field="tool", reason="unknown tool")
+        raise error(INVALID_ARGUMENT, field="tool", reason=INVALID_ARGUMENT_REASONS["unknown_tool"])
     schema = _SCHEMAS[tool_name]
     if tool_name == "bind_library" and type(args) is dict:
         create, continue_library = schema["oneOf"]
@@ -217,8 +243,10 @@ def validate_tool_args(tool_name: str, args: dict) -> dict:
         raise error(INVALID_ARGUMENT, field="arguments.cursor", reason=INVALID_ARGUMENT_REASONS["cursor_alone"].format())
     if problem := _schema_problem(args, schema, "arguments"):
         field, reason = problem
-        if field == "arguments.cursor" and reason == INVALID_ARGUMENT_REASONS["blank"]:
-            raise error(INVALID_CURSOR)
+        if field == "arguments.cursor":
+            cursor = args.get("cursor")
+            if type(cursor) is str and re.search(r"\S", cursor) is None:
+                raise error(INVALID_CURSOR)
         raise error(INVALID_ARGUMENT, field=field, reason=reason)
     if (fields := _UPDATE_FIELDS.get(tool_name)) and not args.keys() & fields:
         raise error(INVALID_ARGUMENT, field="arguments", reason=INVALID_ARGUMENT_REASONS[f"{tool_name}_empty"])

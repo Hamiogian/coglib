@@ -9,19 +9,35 @@ import os
 from pathlib import Path
 import re
 import shlex
+from string import Formatter
 import subprocess
 import sys
 import tempfile
 import time
 import tomllib
 
-from .contract import ADAPTER_TEXTS, SERVER_VERSION, build_standing_section
+from .contract import ADAPTER_TEXTS, RENDER_TEXTS, SERVER_VERSION, build_standing_section
+
+
+def _bind_pattern(template: str) -> re.Pattern:
+    parts = []
+    library_id_seen = False
+    for literal, field, _, _ in Formatter().parse(template):
+        parts.append(re.escape(literal))
+        if field == "library_id":
+            parts.append(r"(?P=library_id)" if library_id_seen else r"(?P<library_id>\S+)")
+            library_id_seen = True
+        elif field == "name":
+            parts.append(".*?")
+    return re.compile("".join(parts) + r"(?:\r?\n|$)", re.DOTALL)
 
 _BIN = Path(__file__).resolve().with_name("bin")
 _ADAPTERS = _BIN.parents[1] / "adapters"
 _BIND_TOOL = "mcp__coglib__bind_library"
-_BOUND_LINE = re.compile(r"Bound to library (\S+) \(.*?\)\.(?:\r?\n|$)", re.DOTALL)
-_PENDING_PREFIX = "Waiting for takeover approval:"
+_BOUND_LINE = _bind_pattern(RENDER_TEXTS["bind_bound"])
+_PENDING_LINE = _bind_pattern(RENDER_TEXTS["bind_pending"])
+_BOUND_PREFIX = next(Formatter().parse(RENDER_TEXTS["bind_bound"]))[0]
+_PENDING_PREFIX = next(Formatter().parse(RENDER_TEXTS["bind_pending"]))[0].rstrip()
 _AGY_TTL = 30 * 60
 _HOOK_COMMANDS = {
     "claude-code": ("post-tool-use", "session-start", "pre-compact"),
@@ -59,10 +75,19 @@ def parse_bind_result(result) -> str | None:
         for block in result:
             if isinstance(block, dict) and block.get("type") == "text":
                 line = block.get("text")
-                if isinstance(line, str) and line.lstrip().startswith(("Bound to library ", _PENDING_PREFIX)):
-                    return parse_bind_result(line)
+                if not isinstance(line, str):
+                    continue
+                line = line.lstrip()
+                if _PENDING_LINE.match(line):
+                    return None
+                if match := _BOUND_LINE.match(line):
+                    return match["library_id"]
+                if (_BOUND_PREFIX and line.startswith(_BOUND_PREFIX)) or (
+                    _PENDING_PREFIX and line.startswith(_PENDING_PREFIX)
+                ):
+                    return None
     if isinstance(result, str) and (match := _BOUND_LINE.match(result.lstrip())):
-        return match[1]
+        return match["library_id"]
     return None
 
 

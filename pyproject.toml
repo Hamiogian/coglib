@@ -18,4 +18,4 @@ coglib-admin = "coglib.admin_cli:main"
 include = ["coglib*"]
 
 [tool.setuptools.package-data]
-coglib = ["contract.json", "bin/*"]
+coglib = ["contract.json", "contract.zh.json", "bin/*"]

@@ -103,7 +103,7 @@ class _Frontend:
                 result = contract.build_guide_payload()
             else:
                 if self.input_closed.is_set():
-                    raise contract.error(errors.STORAGE_ERROR, reason="MCP stdin closed")
+                    raise contract.error(errors.STORAGE_ERROR, reason=contract.STORAGE_ERROR_REASONS["stdin_closed"])
                 if self.client is None:
                     self.client = DaemonClient(ensure_daemon_running(self.workspace))
                     if self.input_closed.is_set():
@@ -117,11 +117,11 @@ class _Frontend:
 
     def handle(self, message) -> dict | None:
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
-            return _rpc_error(-32600, "Invalid Request")
+            return _rpc_error(-32600, contract.RPC_ERRORS["invalid_request"])
         request_id = message.get("id")
         method = message.get("method")
         if not isinstance(method, str) or type(request_id) not in (str, int, type(None)):
-            return _rpc_error(-32600, "Invalid Request")
+            return _rpc_error(-32600, contract.RPC_ERRORS["invalid_request"])
         if "id" not in message or method in ("notifications/initialized", "notifications/cancelled"):
             return None
         params = message.get("params", {})
@@ -132,7 +132,7 @@ class _Frontend:
                     channel=self.result_channel,
                 )
                 return {"jsonrpc": "2.0", "id": request_id, "result": result}
-            return _rpc_error(-32602, "Invalid params", request_id)
+            return _rpc_error(-32602, contract.RPC_ERRORS["invalid_params"], request_id)
 
         if method == "initialize":
             version = params.get("protocolVersion")
@@ -147,16 +147,16 @@ class _Frontend:
         elif method == "tools/list":
             result = {"tools": [
                 {
-                    "name": tool["name"], "description": tool["description"], "inputSchema": contract.wire_input_schema(tool["inputSchema"]),
+                    **tool,
                     **({"annotations": {"readOnlyHint": True}}
                        if tool["name"] in contract.STRICTLY_READONLY_TOOLS else {}),
                 }
-                for tool in contract.TOOLS
+                for tool in contract.tool_schemas()
             ]}
         elif method == "tools/call":
             result = self._call_tool(params)
         else:
-            return _rpc_error(-32601, "Method not found", request_id)
+            return _rpc_error(-32601, contract.RPC_ERRORS["method_not_found"], request_id)
         return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
 
@@ -198,14 +198,14 @@ def main(argv: list[str] | None = None) -> int:
         while (frame := frames.get()) is not None:
             framed, body = frame
             if body is None:
-                _write_frame(destination, _rpc_error(-32700, "Parse error"), framed=True)
+                _write_frame(destination, _rpc_error(-32700, contract.RPC_ERRORS["parse_error"]), framed=True)
                 break
             if not framed and not body.strip():
                 continue
             try:
                 message = json.loads(body.decode("utf-8"), parse_constant=_reject_constant)
             except (ValueError, RecursionError):
-                response = _rpc_error(-32700, "Parse error")
+                response = _rpc_error(-32700, contract.RPC_ERRORS["parse_error"])
             else:
                 response = frontend.handle(message)
             if response is not None:

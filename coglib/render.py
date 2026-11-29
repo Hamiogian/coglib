@@ -14,7 +14,8 @@ def _attr(value: str) -> str:
 def _related_line(related: list[dict] | None) -> str | None:
     if not related:
         return None
-    return "related: " + ", ".join(f"{concept['concept_ip']} ({concept['name']})" for concept in related)
+    names = ", ".join(f"{concept['concept_ip']} ({concept['name']})" for concept in related)
+    return RENDER_TEXTS["related_concepts"].format(concepts=names)
 
 
 def _group_by_target(items: list[dict], level_key: str) -> list[tuple[str, str, list[str]]]:
@@ -36,18 +37,9 @@ def _render_review_alert(reviews: list[dict]) -> str:
     lines = [f'<coglib:review_alert black="{black}" grey="{grey}">']
     # One line per referenced entry and level: the instruction is said once for everything it applies to.
     for level, target, entries in _group_by_target(reviews, "level"):
-        names, many = ", ".join(entries), len(entries) > 1
-        verb = "reference" if many else "references"
-        if level == "black":
-            lines.append(
-                f"- [black] {names} {verb} @{target}, which was deleted: "
-                f"remove the dead reference or delete the {'entries' if many else 'entry'}"
-            )
-        else:
-            lines.append(
-                f"- [grey] {names} {verb} @{target}, which was revised: "
-                f"check {'them' if many else 'it'}, then update or ack_review"
-            )
+        color = "black" if level == "black" else "grey"
+        key = f"review_{color}" + ("_multiple" if len(entries) > 1 else "")
+        lines.append(RENDER_TEXTS[key].format(entries=", ".join(entries), target=target))
     lines.append("</coglib:review_alert>")
     return "\n".join(lines)
 
@@ -84,7 +76,7 @@ def _write_review_alert(result: dict) -> str:
         lines.extend(alert.splitlines()[1:-1])
     hidden = len(reviews) - len(shown)
     if hidden:
-        lines.append(f"- {hidden} pending elsewhere; list_reviews shows them all")
+        lines.append(RENDER_TEXTS["reviews_elsewhere"].format(count=hidden))
     lines.append("</coglib:review_alert>")
     return "\n".join(lines)
 
@@ -95,19 +87,17 @@ def _with_write_review_alert(text: str, result: dict) -> str:
 
 
 def _render_error(result: dict) -> str:
-    lines = [f"[error {result['code']}] {result['message']}"]
+    lines = [RENDER_TEXTS["error_heading"].format(code=result["code"], message=result["message"])]
     details = result.get("details") or {}
     if "conflicts" in details:
-        lines.append("conflicts:")
+        lines.append(RENDER_TEXTS["conflicts_heading"])
         for conflict in details["conflicts"]:
-            sources = ", ".join(conflict["source_entry_ips"]) or "concept-wide black lock"
-            lines.append(f"- {conflict['destination_ip']}: {conflict['kind']} (from: {sources})")
+            sources = ", ".join(conflict["source_entry_ips"]) or RENDER_TEXTS["concept_wide_black_lock"]
+            lines.append(RENDER_TEXTS["conflict"].format(sources=sources, **conflict))
     if "violations" in details:
-        lines.append("over-length fields:")
+        lines.append(RENDER_TEXTS["rewrite_violations_heading"])
         for violation in details["violations"]:
-            lines.append(
-                f"- {violation['entry_ip']}.{violation['field']}: {violation['resulting_length']} characters after rewriting"
-            )
+            lines.append(RENDER_TEXTS["rewrite_violation"].format(**violation))
     for key, value in details.items():
         if key not in ("conflicts", "violations"):
             display = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else value
@@ -125,7 +115,7 @@ def _folded_concept(concept: dict) -> str:
 def _expanded_concept_units(concept: dict) -> list[str]:
     lines = [
         f"## {concept['concept_ip']} — {concept['name']}",
-        f"understanding: {concept['understanding']}",
+        RENDER_TEXTS["understanding"].format(understanding=concept["understanding"]),
     ]
     if related := _related_line(concept.get("related_concepts")):
         lines.append(related)
@@ -134,7 +124,7 @@ def _expanded_concept_units(concept: dict) -> list[str]:
     if not entries:
         lines.append(RENDER_TEXTS["no_beliefs"])
     for entry in entries:
-        pending = " [pending review]" if entry.get("has_pending_reviews") else ""
+        pending = RENDER_TEXTS["pending_review_suffix"] if entry.get("has_pending_reviews") else ""
         lines.append(f"- {entry['entry_ip']} [{entry['confidence']}]{pending}: {entry['belief']}")
     return ["\n".join(lines[:first_end]), *lines[first_end:]]
 
@@ -142,7 +132,7 @@ def _expanded_concept_units(concept: dict) -> list[str]:
 def _library_label(result: dict) -> tuple[str, str]:
     library_id = result["library_id"]
     name = result.get("library_name")
-    return library_id, name if name is not None else "unnamed"
+    return library_id, name if name is not None else RENDER_TEXTS["unnamed_library"]
 
 
 _DIARY_NEAR_LIMIT_BYTES = 1024  # the buffer is all but used up: the firm tone starts here
@@ -181,7 +171,7 @@ def index_parts(result: dict, part_bytes: int | None = DEFAULT_PART_BYTES) -> li
 
     _, name = _library_label(result)
     concepts = result["concepts"]
-    heading = "# Cognitive library " + re.sub(r"[\r\n]+", " ", name)
+    heading = RENDER_TEXTS["index_heading"].format(name=re.sub(r"[\r\n]+", " ", name))
     expanded = [concept for concept in concepts if "entries" in concept]
     folded = [concept for concept in concepts if "entries" not in concept]
     if concepts:
@@ -207,7 +197,7 @@ def index_parts(result: dict, part_bytes: int | None = DEFAULT_PART_BYTES) -> li
     focus_key = "index_focus" if focus else "index_focus_empty"
     append(BOARD_TEXTS[focus_key].format(concept_ips=", ".join(focus)))
     if not concepts:
-        append("This library has no concepts yet. Create one with create_concept to start.")
+        append(RENDER_TEXTS["index_empty"])
     for concept in expanded:
         units = _expanded_concept_units(concept)
         whole = "\n".join(units)
@@ -219,7 +209,7 @@ def index_parts(result: dict, part_bytes: int | None = DEFAULT_PART_BYTES) -> li
             for entry in units[1:]:
                 append(entry, "\n", continued)
     if folded:
-        append("## Folded concepts (read with query_concept or search_entries)\n" + _folded_concept(folded[0]))
+        append(RENDER_TEXTS["folded_concepts_heading"] + "\n" + _folded_concept(folded[0]))
         for concept in folded[1:]:
             append(_folded_concept(concept), "\n")
     parts.append("".join(chunks))
@@ -281,7 +271,7 @@ def _concept_lines(concepts: list[dict] | None) -> list[str]:
     lines = []
     for concept in concepts or []:
         # Capacity only at the wall: no belief count is shown.
-        lines.append(f"concept {concept['concept_ip']} — {concept['name']}")
+        lines.append(RENDER_TEXTS["concept_line"].format(**concept))
         if related := _related_line(concept.get("related_concepts")):
             lines.append(f"  {related}")
     return lines
@@ -311,27 +301,27 @@ def _render_query_entry(result: dict) -> str:
     lines = [
         f'<coglib:beliefs view="entry" entry="{_attr(result["entry_ip"])}" '
         f'concept="{_attr(result["concept_ip"])}" confidence="{_attr(result["confidence"])}">',
-        f"belief: {result['belief']}",
+        RENDER_TEXTS["belief"].format(belief=result["belief"]),
         "",
-        "explanation:",
+        RENDER_TEXTS["explanation_heading"],
         result["explanation"],
         "",
-        "evidence_chain:",
+        RENDER_TEXTS["evidence_chain_heading"],
         result["evidence_chain"],
     ]
     outbound = result.get("outbound_references") or []
     inbound = result.get("inbound_references") or []
     if outbound or inbound:
-        lines.extend(("", "references:"))
+        lines.extend(("", RENDER_TEXTS["references_heading"]))
     if outbound:
         references = []
         for ref in outbound:
-            broken = ", broken" if ref["status"] != "live" else ""
+            broken = RENDER_TEXTS["broken_reference_suffix"] if ref["status"] != "live" else ""
             references.append(f"@{ref['target_ip']} ({ref['field']}{broken}{_occurrences(ref)})")
-        lines.append(f"- depends on: {', '.join(references)}")
+        lines.append(RENDER_TEXTS["depends_on"].format(references=", ".join(references)))
     if inbound:
         references = ", ".join(f"{ref['entry_ip']} ({ref['field']}{_occurrences(ref)})" for ref in inbound)
-        lines.append(f"- referenced by: {references}")
+        lines.append(RENDER_TEXTS["referenced_by"].format(references=references))
     if concept_lines := _concept_lines(result.get("concepts")):
         lines.extend(("", *concept_lines))
     lines.append("</coglib:beliefs>")
@@ -349,17 +339,17 @@ def _render_search_entries(result: dict) -> str:
         if idx > 1:
             lines.append("")
         fields = ", ".join(item["matched_fields"])
-        lines.append(f"{idx}. {item['entry_ip']} [{item['confidence']}] (concept {item['concept_ip']}; matched: {fields})")
-        lines.append(f"   belief: {item['belief']}")
+        lines.append(RENDER_TEXTS["search_hit"].format(index=idx, fields=fields, **item))
+        lines.append("   " + RENDER_TEXTS["belief"].format(belief=item["belief"]))
         for fragment in item.get("fragments") or []:
-            lines.append(f"   fragment [{fragment['field']}]: {fragment['text']}")
+            lines.append(RENDER_TEXTS["search_fragment"].format(**fragment))
     if concepts := result.get("concepts"):
-        lines.extend(("", "concepts in these results:"))
+        lines.extend(("", RENDER_TEXTS["search_concepts_heading"]))
         for concept in concepts:
             related = _related_line(concept.get("related_concepts"))
             lines.append(f"- {concept['concept_ip']} — {concept['name']}" + (f"; {related}" if related else ""))
     if cursor is not None:
-        lines.extend(("", f"next page cursor: {cursor}"))
+        lines.extend(("", RENDER_TEXTS["search_next_page"].format(cursor=cursor)))
     lines.append("</coglib:beliefs>")
     return "\n".join(lines)
 
@@ -368,47 +358,48 @@ def _render_guide(result: dict) -> str:
     example = result["epistemic_example"]
     arguments = json.dumps(example["arguments"], ensure_ascii=False, indent=2)
     sections = [
-        f"# coglib guide (v{result['version']})",
+        RENDER_TEXTS["guide_heading"].format(version=result["version"]),
         result["initialize_instructions"],
     ]
     if manual := result.get("guide_manual"):
         sections.append(manual)
-    sections.append(f"## Layered write example ({example['context']})\ntool: {example['tool']}\n{arguments}")
+    sections.append(RENDER_TEXTS["guide_example"].format(context=example["context"], tool=example["tool"],
+                                                         arguments=arguments))
     return "\n\n".join(sections)
 
 
 def _render_list_libraries(result: dict) -> str:
     libraries = result.get("libraries") or []
     if not libraries:
-        return "No libraries in this workspace yet; call bind_library to create and bind one."
-    lines = [f"# Libraries ({len(libraries)})"]
+        return RENDER_TEXTS["libraries_empty"]
+    lines = [RENDER_TEXTS["libraries_heading"].format(count=len(libraries))]
     for row in libraries:
         if row["session_liveness"] == "online":
-            state = "bound, online"
+            state = RENDER_TEXTS["library_bound_online"]
         elif row["binding_status"] == "bound":
-            state = "bound, offline"
+            state = RENDER_TEXTS["library_bound_offline"]
         else:
-            state = "unbound"
-        name = row["library_name"] or "unnamed"
-        lines.append(f"- {row['library_id']} | {name} | {state} | created {row['created_at']}")
+            state = RENDER_TEXTS["library_unbound"]
+        name = row["library_name"] or RENDER_TEXTS["unnamed_library"]
+        lines.append(RENDER_TEXTS["library_row"].format(name=name, state=state, **row))
     return "\n".join(lines)
 
 
 def _append_duplicate_warning(lines: list[str], result: dict) -> None:
     if "duplicate_name_library_ids" in result:
         library_ids = ", ".join(result["duplicate_name_library_ids"])
-        lines.append(f"note: {result['duplicate_name_warning']} Libraries with this name: {library_ids}")
+        lines.append(RENDER_TEXTS["duplicate_library_note"].format(warning=result["duplicate_name_warning"],
+                                                                    library_ids=library_ids))
 
 
 def _render_bind_library(result: dict) -> str:
     library_id, name = _library_label(result)
-    identity = f"{library_id} ({name})"
     if result["status"] == "bound":
-        lines = [f"Bound to library {identity}."]
+        lines = [RENDER_TEXTS["bind_bound"].format(library_id=library_id, name=name)]
     else:
         lines = [
-            f"Waiting for takeover approval: {identity}",
-            f"request_id: {result['request_id']}",
+            RENDER_TEXTS["bind_pending"].format(library_id=library_id, name=name),
+            RENDER_TEXTS["bind_request_id"].format(request_id=result["request_id"]),
             result["message"],
         ]
     _append_duplicate_warning(lines, result)
@@ -416,28 +407,21 @@ def _render_bind_library(result: dict) -> str:
 
 
 def _render_rename_library(result: dict) -> str:
-    previous = result.get("previous_name") or "unnamed"
-    lines = [f"Renamed library {result['library_id']}: {previous} -> {result['library_name']}"]
+    previous = result.get("previous_name") or RENDER_TEXTS["unnamed_library"]
+    lines = [RENDER_TEXTS["rename_library"].format(previous=previous, **result)]
     _append_duplicate_warning(lines, result)
     return "\n".join(lines)
 
 
-_REVIEW_LABELS = {"grey_updated": "grey review", "black_deleted": "black link", None: "co-deleted"}
-
-
 def _append_affected_references(lines: list[str], result: dict) -> None:
     if affected := [item for item in result.get("affected_references", []) if item.get("review_level") is None]:
-        lines.append("downstream entries affected:")
-        for level, target, entries in _group_by_target(affected, "review_level"):
-            lines.append(f"- {', '.join(entries)} <- @{target} ({_REVIEW_LABELS[level]})")
-
-
-def _entry_receipt_heading(tool_name: str, result: dict) -> str:
-    return f"{tool_name} {result['entry_ip']} done (revision r{result['revision']})"
+        lines.append(RENDER_TEXTS["affected_entries_heading"])
+        for _, target, entries in _group_by_target(affected, "review_level"):
+            lines.append(RENDER_TEXTS["affected_entry"].format(entries=", ".join(entries), target=target))
 
 
 def _render_entry_receipt(tool_name: str, result: dict) -> str:
-    lines = [_entry_receipt_heading(tool_name, result)]
+    lines = [RENDER_TEXTS["write_done"].format(tool=tool_name, subject=result["entry_ip"], revision=result["revision"])]
     if lengths := result.get("field_lengths"):
         limits = REQUIREMENTS["writing_and_concept_rules"]["rewrite_length_preflight"]["limits_in_unicode_code_points"]
         near_limit = [
@@ -446,13 +430,14 @@ def _render_entry_receipt(tool_name: str, result: dict) -> str:
             if field in lengths and lengths[field] * 5 >= limits[field] * 4
         ]
         if near_limit:
-            lines.append(f"near limit: {', '.join(near_limit)}")
+            lines.append(RENDER_TEXTS["near_limit"].format(fields=", ".join(near_limit)))
     if references := result.get("references"):
         targets = ", ".join(f"@{ref['target_ip']} ({ref['field']})" for ref in references)
-        lines.append(f"references: {targets}")
+        lines.append(RENDER_TEXTS["receipt_references"].format(references=targets))
     _append_affected_references(lines, result)
     if retained := result.get("retained_fields"):
-        lines.append(f"kept fields ({', '.join(retained)}): {result['retained_fields_notice']}")
+        lines.append(RENDER_TEXTS["kept_fields"].format(fields=", ".join(retained),
+                                                        notice=result["retained_fields_notice"]))
     lines.extend(_receipt_concept_lines(tool_name, result))
     return _with_write_review_alert("\n".join(lines), result)
 
@@ -462,12 +447,12 @@ def _render_concept_receipt(tool_name: str, result: dict) -> str:
     if tool_name in ("relate_concepts", "unrelate_concepts"):
         lines = [RENDER_TEXTS[tool_name + "_receipt"].format(**result)]
     else:
-        lines = [f"{tool_name} {subject} done (revision r{result['revision']})"]
+        lines = [RENDER_TEXTS["write_done"].format(tool=tool_name, subject=subject, revision=result["revision"])]
     if mappings := result.get("address_mappings"):
         addresses = ", ".join(f"{mapping['from']} -> {mapping['to']}" for mapping in mappings)
-        lines.append(f"addresses: {addresses}")
+        lines.append(RENDER_TEXTS["receipt_addresses"].format(addresses=addresses))
     if rewrites := result.get("auto_rewritten_references"):
-        lines.append("references rewritten in other entries:")
+        lines.append(RENDER_TEXTS["rewrite_references_heading"])
         for ref in rewrites:
             lines.append(
                 f"- {ref['entry_ip']} ({ref['field']}): @{ref['from_ip']} -> @{ref['to_ip']} (×{ref['occurrences']})"
@@ -478,17 +463,17 @@ def _render_concept_receipt(tool_name: str, result: dict) -> str:
         lost = result["lost_related_concepts"]
         if lost:
             names = ", ".join(f"{concept['concept_ip']} ({concept['name']})" for concept in lost)
-            lines.append(f"lost related concepts: {names}")
+            lines.append(RENDER_TEXTS["lost_related_concepts"].format(concepts=names))
     if duplicates := result.get("duplicate_name_concept_ips"):
-        lines.append(f"same name as: {', '.join(duplicates)}")
+        lines.append(RENDER_TEXTS["duplicate_concept_names"].format(concepts=", ".join(duplicates)))
     lines.extend(_receipt_concept_lines(tool_name, result))
     for hint in result.get("hints") or []:
-        lines.append(f"hint: {hint}")
+        lines.append(RENDER_TEXTS["receipt_hint"].format(hint=hint))
     return _with_write_review_alert("\n".join(lines), result)
 
 
 _RENDERERS = {
-    "list_reviews": lambda result: _render_review_alert(result.get("pending_reviews") or []) or "No pending reviews.",
+    "list_reviews": lambda result: _render_review_alert(result.get("pending_reviews") or []) or RENDER_TEXTS["no_reviews"],
     "view_index": _render_view_index,
     "read_diary": _render_read_diary,
     "query_concept": _render_query_concept,
