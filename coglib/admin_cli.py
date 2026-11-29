@@ -33,6 +33,10 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     commands.add_parser("status", help="Show daemon and workspace status.")
+    thresholds = commands.add_parser("diary-thresholds", help="Show or set workspace diary thresholds in bytes.")
+    thresholds.add_argument("--trigger-bytes", type=int)
+    thresholds.add_argument("--buffer-bytes", type=int)
+    thresholds.add_argument("--fallback-bytes", type=int)
     commands.add_parser("list", help="List active libraries.").add_argument("--query")
     requests = commands.add_parser("requests", help="Review pending takeover requests.")
     requests.add_argument("--request-id")
@@ -163,6 +167,10 @@ def _run(args, workspace: Path):
         raise contract.error(errors.INVALID_ARGUMENT, reason="supply --request-id and --decision together")
     if command == "rename":
         contract.validate_tool_args("rename_library", {"name": args.new_name})
+    if command == "diary-thresholds":
+        thresholds = {key: getattr(args, key) for key in contract.DEFAULT_DIARY_THRESHOLDS}
+        if any(value is not None for value in thresholds.values()):
+            contract.validate_diary_thresholds(**thresholds)
     _confirm(args)
 
     socket_path = ensure_daemon_running(workspace, admin=True)
@@ -188,9 +196,12 @@ def _run(args, workspace: Path):
         params["snapshot_path"] = _absolute_path(args.snapshot_path)
     elif command == "admin-write":
         params.update({field: value for field in _WRITE_FIELDS if (value := getattr(args, field)) is not None})
+    elif command == "diary-thresholds":
+        params.update(thresholds)
 
     method = {
         "admin-write": "admin_write", "force-unbind": "admin_force_unbind", "delete-library": "admin_delete_library",
+        "diary-thresholds": "admin_diary_thresholds",
     }.get(command, f"admin_{command}")
     with DaemonClient(socket_path) as client:
         return client.request(method, **{key: value for key, value in params.items() if value is not None})

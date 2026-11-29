@@ -1,0 +1,456 @@
+"""The v2.2 diary and goal through the engine, renderer and bound tool dispatch."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
+from io import StringIO
+import json
+import os
+from threading import Event
+from unittest.mock import patch
+
+from coglib import admin_cli, daemon, render, store
+from coglib.engine import LibraryEngine
+from coglib.registry import Registry
+from tests import CONTRACT, EngineTestCase, IsolatedTestCase, db_rows
+
+TEXTS = CONTRACT["board_texts"]
+RENDER_TEXTS = CONTRACT["render_texts"]
+REASONS = CONTRACT["error_contract"]["invalid_argument_reasons"]
+
+
+class BoardTests(EngineTestCase):
+    def write(self, text, **extra):
+        return self.engine.mutate("write_diary", {"text": text, **extra})
+
+    def edit(self, old, new, **extra):
+        return self.engine.mutate("edit_diary", {"old_text": old, "new_text": new, **extra})
+
+    def close(self, **extra):
+        return self.engine.mutate("close_diary", extra)
+
+    def test_append_edit_and_remove_preserve_exact_text(self):
+        self.write("a\nb\n")
+        self.write("a")
+        self.write("  @MISSING-1\r\n\n")
+        self.assertEqual(self.engine.read_diary()["lines"], ["a", "b", "a", "  @MISSING-1\r", ""])
+        before = self.persisted_state()
+        self.assert_error("DIARY_TEXT_NOT_FOUND", self.edit, "missing", "")
+        self.assert_error("DIARY_TEXT_AMBIGUOUS", self.edit, "a", "c")
+        self.assert_error("INVALID_ARGUMENT", self.edit, "", "c")
+        self.assert_error("INVALID_ARGUMENT", self.write, "  ")
+        self.assert_error("INVALID_ARGUMENT", self.write, "a" * 6001)
+        self.assert_error("INVALID_ARGUMENT", self.edit, "b", "a" * 6001)
+        self.assertEqual(self.persisted_state(), before)
+        self.edit("b", " ")
+        self.edit("  ", "")
+        self.edit("a\n \na", "")
+        self.assertEqual(db_rows(self.path, "SELECT text FROM diary_pages"), [("\n@MISSING-1\r\n\n",)])
+        self.edit("\n@MISSING-1\r\n\n", "aaa")
+        self.assert_error("DIARY_TEXT_AMBIGUOUS", self.edit, "aa", "b")
+        self.edit("aaa", "")
+        self.assertEqual(self.engine.read_diary()["total"], 0)
+
+    def test_read_is_readonly_with_empty_and_invalid_ranges(self):
+        before = self.path.read_bytes()
+        result = self.engine.read_diary()
+        self.assertEqual(result, {"first": 0, "last": 0, "total": 0, "lines": []})
+        self.assertEqual(render.render_tool_result("read_diary", result), "\n".join((
+            TEXTS["read_diary_open"].format(first=0, last=0, total=0),
+            TEXTS["read_diary_close"],
+        )))
+        for start, expected in ((2, REASONS["from_line_out_of_range"].format(total=0)),
+                                (0, REASONS["below_minimum"].format(minimum=1))):
+            details = self.assert_error("INVALID_ARGUMENT", self.engine.read_diary, start)
+            self.assertEqual(details, {"field": "arguments.from_line", "reason": expected})
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(list(self.workspace.iterdir()), [self.path])
+
+    def test_read_pages_use_utf8_line_bytes_and_always_return_one_whole_line(self):
+        lines = ["界" * 2000, "é" * 1096, "🙂" * 2500, "", "last"]
+        for line in lines[:3]:
+            self.write(line)
+        self.write("\nlast\n")
+        for start, end in ((1, 2), (3, 3), (4, 5), (5, 5)):
+            with self.subTest(start=start):
+                result = self.engine.read_diary(start)
+                self.assertEqual(result["lines"], lines[start - 1:end])
+                self.assertEqual((result["first"], result["last"], result["total"]), (start, end, 5))
+                expected = [
+                    TEXTS["read_diary_open"].format(first=start, last=end, total=5),
+                    *(f"{n}\t{line}" for n, line in enumerate(lines[start - 1:end], start)),
+                    TEXTS["read_diary_close"],
+                ]
+                if end < 5:
+                    self.assertEqual(result["next_line"], end + 1)
+                    expected.append(TEXTS["read_diary_more"].format(next_line=end + 1))
+                else:
+                    self.assertNotIn("next_line", result)
+                self.assertEqual(render.render_tool_result("read_diary", result), "\n".join(expected))
+        details = self.assert_error("INVALID_ARGUMENT", self.engine.read_diary, 6)
+        self.assertEqual(details["reason"], REASONS["from_line_out_of_range"].format(total=5))
+
+    def test_close_checks_empty_and_fallback_and_preserves_exact_text(self):
+        self.engine = LibraryEngine(self.path, "L-ACCEPTANCE", trigger_bytes=2048, fallback_bytes=1024)
+        self.assert_error("DIARY_EMPTY", self.close)
+        self.write("x")
+        self.edit("x", "\n \t" * 500)
+        self.assert_error("DIARY_EMPTY", self.close)
+        kept = "é" * 509 + "尾\r\n\n"
+        self.assertEqual(len(kept.encode()), 1024)
+        self.edit("\n \t" * 500, kept + "x")
+        before = self.persisted_state()
+        self.assertEqual(self.assert_error("DIARY_NOT_ABSORBED", self.close),
+                         {"page_size": "1.0 KB", "fall_back": "1.0 KB"})
+        self.assertEqual(self.persisted_state(), before)
+        self.edit(kept + "x", kept)
+        self.assertEqual(render.render_tool_result("close_diary", self.close()), TEXTS["close_diary_receipt"])
+        rows = db_rows(self.path, "SELECT page, text, opened_at, closed_at FROM diary_pages ORDER BY page")
+        archived, opened = rows
+        self.assertEqual(archived[:2], (1, kept))
+        self.assertEqual(opened, (2, kept, archived[3], None))
+        for stamp in archived[2:]:
+            self.assertIsNotNone(datetime.fromisoformat(stamp).utcoffset())
+        self.assertEqual(self.engine.view_index()["diary"]["text"], kept)
+
+    def test_index_and_receipts_at_notice_boundaries(self):
+        # limit = 8192; the firm tone begins once the page is past the trigger and within 1024 bytes of the limit.
+        self.engine = LibraryEngine(self.path, "L-ACCEPTANCE", trigger_bytes=1024, buffer_bytes=7168,
+                                    fallback_bytes=512)
+        self.engine.mutate("set_goal", {"text": "line 1\n{goal}"})
+        cases = [
+            (1024, "write_diary", {"text": "é" * 512}, None),
+            (1025, "edit_diary", {"old_text": "é" * 512, "new_text": "x" + "é" * 512}, "absorb_invitation"),
+            (4000, "write_diary", {"text": "y" * 2974}, "absorb_invitation"),
+            (7168, "write_diary", {"text": "w" * 3167}, "absorb_invitation"),
+            (7169, "edit_diary", {"old_text": "x", "new_text": "xx"}, "absorb_now"),
+            (7171, "write_diary", {"text": "z"}, "absorb_now"),
+        ]
+        for size, tool, args, notice in cases:
+            with self.subTest(size=size):
+                receipt = self.engine.mutate(tool, args)
+                index = self.engine.view_index()
+                page = index["diary"]["text"]
+                self.assertEqual(len(page.encode()), size)
+                suffix = "\n" + TEXTS[notice].format(size=f"{size / 1024:.1f} KB", limit="8.0 KB",
+                                                     fallback="0.5 KB") if notice else ""
+                self.assertEqual(render.render_tool_result(tool, receipt), TEXTS[tool + "_receipt"] + suffix)
+                block = TEXTS["index_goal"].format(goal="line 1\n{goal}") + "\n\n" + TEXTS["index_diary_heading"]
+                self.assertIn(block + "\n" + page + suffix + "\n\n", render.render_tool_result("view_index", index))
+
+    def test_limit_rejects_only_growth_and_ready_to_close_tracks_each_page(self):
+        self.engine = LibraryEngine(self.path, "L-ACCEPTANCE", trigger_bytes=2048, buffer_bytes=1024,
+                                    fallback_bytes=512)
+        text = "é" * 1536
+        self.assertEqual(self.write(text)["size_bytes"], 3072)
+        before = self.persisted_state()
+        for operation, args in ((self.write, ("a" * 1024,)), (self.edit, (text, "界" * 1400))):
+            self.assertEqual(self.assert_error("DIARY_FULL", operation, *args),
+                             {"page_size": "3.0 KB", "limit": "3.0 KB", "fall_back": "0.5 KB"})
+        self.assertEqual(self.persisted_state(), before)
+
+        # A smaller workspace limit can put an existing page over the limit.
+        self.engine = LibraryEngine(self.path, "L-ACCEPTANCE", trigger_bytes=1024, buffer_bytes=128,
+                                    fallback_bytes=512)
+        self.edit(text, "a" * 3072)
+        self.edit("a" * 3072, "b" * 2500)
+        almost_ready = self.edit("b" * 2500, "c" * 513)
+        self.assertEqual(render.render_tool_result("edit_diary", almost_ready), TEXTS["edit_diary_receipt"])
+        receipt = self.edit("c" * 513, "d" * 512)
+        ready = TEXTS["ready_to_close"].format(size="0.5 KB", fallback="0.5 KB")
+        self.assertEqual(render.render_tool_result("edit_diary", receipt), TEXTS["edit_diary_receipt"] + "\n" + ready)
+        self.close()
+        ordinary = self.edit("d" * 512, "kept")
+        self.assertEqual(render.render_tool_result("edit_diary", ordinary), TEXTS["edit_diary_receipt"])
+
+    def test_small_buffer_near_limit_index_and_receipt(self):
+        self.engine = LibraryEngine(self.path, "L-ACCEPTANCE", trigger_bytes=7000, buffer_bytes=2000,
+                                    fallback_bytes=512)
+        receipt = self.write("x" * 3001)
+        self.assertNotIn("The diary page", render.render_tool_result("view_index", self.engine.view_index()))
+        self.assertEqual(render.render_tool_result("write_diary", receipt), TEXTS["write_diary_receipt"])
+        receipt = self.write("y" * 4998)
+        notice = TEXTS["absorb_now"].format(size="7.8 KB", limit="8.8 KB", fallback="0.5 KB")
+        first = self.engine.view_index()
+        whole = render.render_tool_result("view_index", first)
+        if first.get("cursor"):
+            whole += render.render_tool_result("view_index", self.engine.view_index(cursor=first["cursor"]))
+        self.assertIn(notice, whole)
+        self.assertEqual(render.render_tool_result("write_diary", receipt), TEXTS["write_diary_receipt"] + "\n" + notice)
+
+    def assert_index_parts(self, bodies, **arguments):
+        before = self.state()
+        for number, body in enumerate(bodies, 1):
+            with self.subTest(part=number):
+                result = self.engine.view_index(**arguments)
+                total = len(bodies)
+                expected = (
+                    f'<coglib:beliefs view="index" library="Acceptance" id="L-ACCEPTANCE" part="{number}/{total}">\n'
+                    + body + "\n</coglib:beliefs>"
+                )
+                if number < total:
+                    cursor = result["cursor"]
+                    self.assertIsInstance(cursor, str)
+                    expected += "\n" + TEXTS["index_part_more"].format(
+                        next_part=number + 1, total_parts=total, cursor=cursor,
+                    )
+                    arguments = {"cursor": cursor}
+                else:
+                    self.assertIsNone(result["cursor"])
+                self.assertEqual(render.render_tool_result("view_index", result), expected)
+        self.assertEqual(self.state(), before)
+
+    def test_diary_continuation_counts_utf8_bytes_including_its_heading(self):
+        self.concept("A")
+        self.write("start")
+        prefix = TEXTS["index_diary_continued"] + "\n"
+        size = 8192 - len(prefix.encode())
+        line = "é" * (size // 2) + "x" * (size % 2)
+        self.write(line)
+        self.write("尾\r\n\n")
+        self.assertEqual(len((prefix + line).encode()), 8192)
+        diary_heading = TEXTS["index_diary_heading"]
+        self.assert_index_parts([
+            "\n\n".join(("# Cognitive library Acceptance — 1 concepts: 1 expanded, 0 folded",
+                         TEXTS["index_goal_empty"], diary_heading + "\nstart")),
+            prefix + line,
+            prefix + "尾\r\n\n" + f"\n\n## A — A ({RENDER_TEXTS['belief_count'].format(count=0)})\n"
+            + "understanding: topic A\n" + RENDER_TEXTS["no_beliefs"],
+        ])
+
+    def test_oversized_diary_units_stand_alone_and_absorb_notice_opens_next_part(self):
+        self.engine = LibraryEngine(self.path, "L-ACCEPTANCE", trigger_bytes=1024, buffer_bytes=18432, fallback_bytes=512)
+        first, second = "界" * 3000, "🙂" * 2200 + "\n"
+        self.write(first)
+        self.write(second)
+        size = len((first + "\n" + second).encode())
+        self.assert_index_parts([
+            "# Cognitive library Acceptance\n\n" + TEXTS["index_goal_empty"],
+            TEXTS["index_diary_heading"] + "\n" + first,
+            TEXTS["index_diary_continued"] + "\n" + second,
+            TEXTS["absorb_invitation"].format(size=f"{size / 1024:.1f} KB", limit="19.0 KB", fallback="0.5 KB") +
+            "\n\nThis library has no concepts yet. Create one with create_concept to start.",
+        ])
+
+    def test_concept_moves_whole_and_oversized_concept_splits_between_entries(self):
+        self.concept("B")
+        self.concept("A")
+        line = "é" * 3600
+        self.write(line)
+        belief = "例" * 950 + "\n- inside the belief"
+        entry_lines = []
+        for number in range(1, 4):
+            self.create(f"A-{number}", belief=belief)
+            entry_lines.append(f"- A-{number} [medium]: {belief}")
+        heading = "# Cognitive library Acceptance — 2 concepts: 1 expanded, 1 folded"
+        diary = TEXTS["index_diary_heading"] + "\n" + line
+        first = "\n\n".join((heading, TEXTS["index_goal_empty"], diary))
+        folded = (
+            "## Folded concepts (read with query_concept or search_entries)\n"
+            f"- B — B ({RENDER_TEXTS['belief_count'].format(count=0)}): topic B"
+        )
+        count = RENDER_TEXTS["belief_count"]
+        self.assert_index_parts([
+            first, "\n".join((f"## A — A ({count.format(count=3)})", "understanding: topic A", *entry_lines[:2])),
+            TEXTS["index_concept_continued"].format(concept_ip="A", name="A") + "\n" + entry_lines[2] + "\n\n" + folded,
+        ], expanded_concepts=["A"])
+        self.engine.write_entry("delete", "A-3")
+        # Now the first entry would fit beside the diary, but the whole two-entry concept fits a fresh part.
+        shorter_line = "é" * 2350
+        self.edit(line, shorter_line)
+        diary = TEXTS["index_diary_heading"] + "\n" + shorter_line
+        first = "\n\n".join((heading, TEXTS["index_goal_empty"], diary))
+        self.assert_index_parts([
+            first, "\n".join((f"## A — A ({count.format(count=2)})", "understanding: topic A", *entry_lines[:2]))
+            + "\n\n" + folded,
+        ], expanded_concepts=["A"])
+
+    def test_folded_heading_stays_with_first_line_and_subsequent_lines_are_whole(self):
+        topic = "🙂" * 500
+        for ip in "ABCDE":
+            self.concept(ip, topic)
+        line = "é" * 3700
+        self.write(line)
+        folded = [f"- {ip} — {ip} ({RENDER_TEXTS['belief_count'].format(count=0)}): {topic}" for ip in "EDCBA"]
+        self.assert_index_parts([
+            "\n\n".join(("# Cognitive library Acceptance — 5 concepts: 0 expanded, 5 folded",
+                         TEXTS["index_goal_empty"],
+                         TEXTS["index_diary_heading"] + "\n" + line)),
+            "\n".join(("## Folded concepts (read with query_concept or search_entries)", *folded[:4])),
+            folded[4],
+        ], expanded_concepts=[])
+
+    def test_index_cursor_validation_replay_and_staleness(self):
+        self.engine = LibraryEngine(self.path, "L-ACCEPTANCE", trigger_bytes=16000, fallback_bytes=12000)
+        self.concept("A")
+        self.create("A-1")
+        self.write("x")
+        self.write("🙂" * 2500)
+        cursor = self.engine.view_index([])["cursor"]
+        self.assertEqual(self.engine.view_index(cursor=cursor), self.engine.view_index(cursor=cursor))
+        self.assert_error("INVALID_CURSOR", self.engine.view_index, cursor=cursor[:-3])
+        self.assertEqual(self.assert_error("INVALID_ARGUMENT", self.engine.view_index, [], cursor),
+                         {"field": "arguments.cursor", "reason": REASONS["cursor_alone"]})
+        other_path = self.workspace / "other.db"
+        store.init_library_db(other_path, "OTHER", None)
+        self.assert_error("STALE_CURSOR", LibraryEngine(other_path, "OTHER").view_index, cursor=cursor)
+        for change in (lambda: self.write("new"), lambda: self.edit("new", "new"),
+                       lambda: self.engine.write_entry("update", "A-1", explanation="index text stays the same"),
+                       lambda: self.engine.mutate("set_goal", {"text": "aim"}), self.close):
+            cursor = self.engine.view_index()["cursor"]
+            change()
+            self.assert_error("STALE_CURSOR", self.engine.view_index, cursor=cursor)
+
+    def test_close_rolls_back_archive_and_receipt_if_opening_the_new_page_fails(self):
+        self.write("keep this")
+        with store.transaction(self.path, write=True) as db:
+            db.execute("""CREATE TRIGGER stop_close BEFORE INSERT ON diary_pages
+                          BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
+        before = self.persisted_state()
+        self.assert_error("STORAGE_ERROR", self.close, request_id="close")
+        self.assertEqual(self.persisted_state(), before)
+
+    def test_changed_addresses_are_scoped_to_the_page_and_actual_entry_writes(self):
+        self.concept("A")
+        self.create("A-1")
+        self.create("A-2")
+        self.write("carry")
+        self.close()
+        self.engine.write_entry("update", "A-1", belief="original belief")
+        self.engine.write_entry("update", "A-2", belief="new")
+        self.engine.write_entry("update", "A-2", explanation="also new")
+        self.engine.manage_concept("readdress", concept_ip="A", new_concept_ip="B")
+        self.engine.write_entry("delete", "B-1")
+        self.close()
+        self.assertEqual(db_rows(self.path, "SELECT page, entry_ip FROM diary_page_changes ORDER BY page, entry_ip"),
+                         [(1, "A-1"), (1, "A-2"), (2, "A-2"), (2, "B-1")])
+
+    def test_board_receipts_replay_without_usage_changes_or_review_alerts(self):
+        self.concept("A")
+        self.concept("B")
+        self.create("A-1")
+        self.create("B-1", explanation="@A-1")
+        self.engine.write_entry("update", "A-1", confidence="high")
+        self.assertTrue(self.engine.list_reviews()["pending_reviews"])
+        before = self.state()
+        writes = [("write_diary", {"text": "@MISSING-7"}), ("edit_diary", {"old_text": "-7", "new_text": "-8"}),
+                  ("close_diary", {}), ("set_goal", {"text": "@MISSING-1"})]
+        receipts = []
+        for name, args in writes:
+            args["request_id"] = name
+            receipt = self.engine.mutate(name, args)
+            receipts.append(receipt)
+            self.assertNotIn("pending_reviews_reminder", receipt)
+            self.assertNotIn("<coglib:review_alert", render.render_tool_result(name, receipt))
+        self.assertEqual(render.render_tool_result("set_goal", receipts[-1]), TEXTS["set_goal_receipt"])
+        self.engine.mutate("set_goal", {"text": "second"})
+        self.assert_error("INVALID_ARGUMENT", self.engine.mutate, "set_goal", {"text": "s" * 1001})
+        self.assertEqual(db_rows(self.path, "SELECT id, text FROM goal"), [(1, "second")])
+        self.assertEqual(self.engine.view_index()["goal"], "second")
+        saved = self.persisted_state()
+        for (name, args), receipt in zip(writes, receipts):
+            self.assertEqual(self.engine.mutate(name, args), receipt)
+        self.assert_error("IDEMPOTENCY_CONFLICT", self.write, "different", request_id="write_diary")
+        self.assert_error("IDEMPOTENCY_CONFLICT", self.close, request_id="set_goal")
+        self.assertEqual(self.engine.read_diary()["lines"], ["@MISSING-8"])
+        self.assertEqual(self.persisted_state(), saved)
+        self.assertEqual(self.state(), (before[0] | {"diary_revision": 3}, before[1]))
+
+    def test_restore_keeps_the_snapshotted_boards_and_archives(self):
+        self.concept("A")
+        self.create("A-1")
+        self.write("previous")
+        self.close()
+        self.edit("previous", "current")
+        self.engine.mutate("set_goal", {"text": "goal"})
+        snapshot = self.workspace / "saved.db"
+        store.backup_sqlite_db(self.path, snapshot)
+        self.close()
+        self.write("after snapshot")
+        self.engine.mutate("set_goal", {"text": "later"})
+        store.restore_library_db(self.path, snapshot)
+        for table in ("diary_pages", "diary_log", "diary_page_changes", "goal"):
+            self.assertEqual(db_rows(self.path, f"SELECT * FROM {table}"), db_rows(snapshot, f"SELECT * FROM {table}"))
+
+
+class BoardDispatchTests(IsolatedTestCase):
+    def setUp(self):
+        super().setUp()
+        self.registry = Registry(self.workspace)
+        self.library_id = self.registry.create_library("owner")["library_id"]
+        self.service = self.start_service()
+
+    def start_service(self):
+        return daemon.WorkspaceDaemon(self.registry, self.temp / "run" / "unused.sock", Event())
+
+    def test_all_board_tools_require_a_current_binding_including_retries(self):
+        calls = [("read_diary", {}), ("write_diary", {"text": "hello", "request_id": "append"}),
+                 ("edit_diary", {"old_text": "hello", "new_text": "hi"}), ("close_diary", {}),
+                 ("set_goal", {"text": "aim"})]
+        for name, args in calls:
+            with self.subTest(tool=name):
+                self.assert_error("BINDING_REQUIRED", self.service.tool, "unbound", name, args)
+                self.service.tool("owner", name, args)
+        self.service.session_last_bound_library["owner"] = self.library_id
+        self.service.admin("admin_force_unbind", {"library_id": self.library_id})
+        for name, args in calls:
+            self.assert_error("SESSION_REBOUND", self.service.tool, "owner", name, args)
+
+    def test_threshold_file_and_daemon_environment(self):
+        defaults = {"trigger_bytes": 21504, "buffer_bytes": 7168, "fallback_bytes": 7168}
+        values = {"trigger_bytes": 500, "buffer_bytes": 120, "fallback_bytes": 100}
+        self.assertEqual(self.service.admin("admin_diary_thresholds", {}), defaults)
+        self.assertEqual(self.service.admin("admin_diary_thresholds", values), values)
+        self.assertEqual(json.loads(self.service.thresholds_path.read_bytes()), values)
+        self.assertEqual(self.start_service().admin("admin_diary_thresholds", {}), values)
+        with patch.dict(os.environ, {"COGLIB_DIARY_TRIGGER_BYTES": "300", "COGLIB_DIARY_BUFFER_BYTES": "10",
+                                     "COGLIB_DIARY_FALLBACK_BYTES": "50"}):
+            override = self.start_service()
+            self.assertEqual(override.admin("admin_diary_thresholds", {}),
+                             {"trigger_bytes": 300, "buffer_bytes": 10, "fallback_bytes": 50})
+            override.tool("owner", "write_diary", {"text": "x" * 310})
+            self.assert_error("DIARY_FULL", override.tool, "owner", "write_diary", {"text": "x"})
+            self.assert_error("DIARY_NOT_ABSORBED", override.tool, "owner", "close_diary", {})
+            override.tool("owner", "edit_diary", {"old_text": "x" * 310, "new_text": "x" * 50})
+            override.tool("owner", "close_diary", {})
+            self.assertEqual(override.tool("owner", "read_diary", {})["lines"], ["x" * 50])
+        for invalid in ("0", "100", "invalid"):
+            with patch.dict(os.environ, {"COGLIB_DIARY_TRIGGER_BYTES": invalid}), redirect_stderr(StringIO()) as err:
+                self.assertEqual(self.start_service().admin("admin_diary_thresholds", {}), defaults)
+                self.assertEqual(len(err.getvalue().splitlines()), 1)
+        with patch.dict(os.environ, {"COGLIB_DIARY_BUFFER_BYTES": "250"}):
+            self.assertEqual(self.start_service().admin("admin_diary_thresholds", {}), values | {"buffer_bytes": 250})
+        self.assertEqual(json.loads(self.service.thresholds_path.read_bytes()), values)
+
+    def test_cli_rejects_incomplete_or_invalid_thresholds(self):
+        for options in (["--buffer-bytes", "1"], ["--trigger-bytes", "10", "--fallback-bytes", "3"],
+                        ["--trigger-bytes", "10", "--buffer-bytes", "1", "--fallback-bytes", "10"],
+                        ["--trigger-bytes", "10", "--buffer-bytes", "1", "--fallback-bytes", "0"],
+                        ["--trigger-bytes", "10", "--buffer-bytes", "0", "--fallback-bytes", "1"],
+                        ["--trigger-bytes", "10", "--buffer-bytes", "x", "--fallback-bytes", "1"]):
+            with self.subTest(options=options), redirect_stdout(StringIO()) as output:
+                code = admin_cli.main(["--workspace", str(self.workspace), "--json", "diary-thresholds", *options])
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(output.getvalue())["code"], "INVALID_ARGUMENT")
+        self.assertFalse(self.service.thresholds_path.exists())
+
+    def test_diary_log_keeps_session_and_exact_arguments_across_pages(self):
+        call = self.service.tool
+        args = {"text": "past\r\n", "request_id": "first"}
+        call("owner", "write_diary", args)
+        call("owner", "write_diary", {"text": "today"})
+        call("owner", "edit_diary", {"old_text": "past\r\n", "new_text": ""})
+        call("owner", "close_diary", {})
+        call("owner", "write_diary", args)  # Replay from the closed page.
+        self.assert_error("DIARY_TEXT_NOT_FOUND", call, "owner", "edit_diary", {"old_text": "past", "new_text": ""})
+        call("owner", "edit_diary", {"old_text": "today", "new_text": "today"})
+        rows = db_rows(self.registry.library_path(self.library_id),
+                       "SELECT page, seq, tool, text, old_text, new_text, session_id, at FROM diary_log ORDER BY page, seq")
+        self.assertEqual([r[:-1] for r in rows], [
+            (1, 1, "write_diary", "past\r\n", None, None, "owner"),
+            (1, 2, "write_diary", "today", None, None, "owner"),
+            (1, 3, "edit_diary", None, "past\r\n", "", "owner"),
+            (2, 1, "edit_diary", None, "today", "today", "owner"),
+        ])
+        for row in rows:
+            self.assertIsNotNone(datetime.fromisoformat(row[-1]).utcoffset())
+        self.assertNotIn("past", render.render_tool_result("view_index", call("owner", "view_index", {})))

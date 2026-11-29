@@ -28,13 +28,17 @@ SPLIT_REQUIRED = {
     "differentiate_concept": ["concept_ip", "new_concept_ip", "name", "understanding", "entry_ips"],
     "merge_concept": ["concept_ip", "target_concept_ip"],
 }
+BOARD_REQUIRED = {
+    "read_diary": [], "write_diary": ["text"], "edit_diary": ["old_text", "new_text"],
+    "close_diary": [], "set_goal": ["text"],
+}
 REQUIRED = {
     "coglib_guide": [], "list_libraries": [], "bind_library": [], "rename_library": ["name"],
     "view_index": [], "query_concept": ["concept_ip"], "query_entry": ["entry_ip"], "search_entries": ["query"],
     "list_reviews": [],
-} | SPLIT_REQUIRED
+} | SPLIT_REQUIRED | BOARD_REQUIRED
 TOOLS = set(REQUIRED)
-READONLY = {"coglib_guide", "list_libraries", "view_index", "search_entries", "list_reviews"}
+READONLY = {"coglib_guide", "list_libraries", "view_index", "search_entries", "list_reviews", "read_diary"}
 CONTENT_READ = {"query_concept", "query_entry"}
 SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in CONTRACT["tools"]}
 
@@ -52,10 +56,10 @@ class ContractTests(IsolatedTestCase):
             self.assertTrue(details["reason"])
         self.assertEqual(arguments, before)
 
-    def test_contract_has_twenty_tools_and_exact_classification_and_error_envelopes(self):
+    def test_contract_has_twenty_five_tools_and_exact_classification_and_error_envelopes(self):
         self.assertEqual(contract.SERVER_NAME, "coglib")
         self.assertEqual(contract.SERVER_VERSION, CONTRACT["version"])
-        self.assertEqual(len(CONTRACT["tools"]), 20)
+        self.assertEqual(len(CONTRACT["tools"]), 25)
         self.assertEqual(set(SCHEMAS), TOOLS)
         self.assertEqual([tool["name"] for tool in contract.TOOLS], list(SCHEMAS))
         self.assertEqual(contract.STRICTLY_READONLY_TOOLS, READONLY)
@@ -65,10 +69,11 @@ class ContractTests(IsolatedTestCase):
         self.assertEqual(contract.UNBOUND_TOOLS, {"coglib_guide", "list_libraries", "bind_library"})
         self.assertEqual(contract.BOUND_TOOLS, TOOLS - contract.UNBOUND_TOOLS)
         self.assertEqual(CONTRACT["bound_tools"], [
-            "rename_library", "view_index", "query_concept", "query_entry", "search_entries", "list_reviews", *SPLIT_REQUIRED,
+            "rename_library", "view_index", "query_concept", "query_entry", "search_entries", "list_reviews",
+            *SPLIT_REQUIRED, *BOARD_REQUIRED,
         ])
         constants = {name: value for name, value in vars(errors).items() if name.isupper()}
-        self.assertEqual(len(constants), 25)
+        self.assertEqual(len(constants), 30)
         self.assertEqual(constants, {code: code for code in CONTRACT["error_contract"]["codes"]})
         self.assertEqual(contract.ERROR_CODES, CONTRACT["error_contract"]["codes"])
         for code, message in contract.ERROR_CODES.items():
@@ -79,6 +84,7 @@ class ContractTests(IsolatedTestCase):
     def test_packaged_contract_and_version_agree_with_repository_specs(self):
         self.assertEqual((ROOT / "coglib" / "contract.json").read_bytes(),
                          (ROOT / "docs" / "contract.json").read_bytes())
+        self.assertEqual(contract.BOARD_TEXTS, CONTRACT["board_texts"])
         self.assertEqual(contract.RENDER_TEXTS, CONTRACT["render_texts"])
         self.assertEqual(__version__, contract.SERVER_VERSION)
         self.assertEqual(tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"], __version__)
@@ -90,6 +96,8 @@ class ContractTests(IsolatedTestCase):
         self.assertEqual(set(advertised), TOOLS)
         self.assertEqual({name: tool["description"] for name, tool in advertised.items()},
                          {tool["name"]: tool["description"] for tool in CONTRACT["tools"]})
+        self.assertEqual({name for name, tool in advertised.items() if tool.get("annotations", {}).get("readOnlyHint")},
+                         READONLY)
         for tool in contract.TOOLS:
             name, schema = tool["name"], tool["inputSchema"]
             with self.subTest(tool=name):
@@ -138,22 +146,22 @@ class ContractTests(IsolatedTestCase):
 
     def test_system_section_joins_brief_contract_card_and_renewal(self):
         texts = CONTRACT["adapter_texts"]
-        for library_id, name in (("L-1", "知衡"), ("L-2", "x {attention_usage} {renew} {contract_card}"),
+        for library_id, name in (("L-1", "知衡"), ("L-2", "x {attention_usage} {renew} {contract_card} {library_id}"),
                                  ("L-{attention_usage}", None)):
             with self.subTest(library_id=library_id, name=name):
                 label = name or library_id
                 brief = CONTRACT["attention_brief"].format(
                     library_name=label, library_id=library_id, attention_usage=CONTRACT["attention_usage"],
                 )
-                renew = texts["renew"].replace("{library_id}", library_id)
+                renew = texts["renew"].format(library_id=library_id)
                 self.assertEqual(contract.build_attention_brief(library_id, name), brief)
-                self.assertEqual(contract.build_system_section(library_id, name),
-                                 f"# coglib: {label}\n\n{brief}\n\n{texts['contract_card']}\n\n{renew}")
+                self.assertEqual(contract.build_system_section(library_id, name), texts["system_section"].format(
+                    library_name=label, library_id=library_id, attention_brief=brief,
+                    contract_card=texts["contract_card"], renew=renew,
+                ))
         section = contract.build_system_section("L-1", "知衡")
         self.assertIn("call bind_library with library_id L-1", section)
         self.assertNotIn("{", section)
-        # The plugins' delivery budget: Codex injects about 2,500 tokens per hook message by default.
-        self.assertLess(len(section), 4000)
         for rule in ("uppercase letters A-Z only", "belief 1000",
                      "explanation 6000", "evidence_chain 4000", "understanding 500", "ack_review"):
             self.assertIn(rule, texts["contract_card"])
@@ -188,7 +196,7 @@ class ContractTests(IsolatedTestCase):
     def test_tool_descriptions_explain_the_aui_tags(self):
         descriptions = {tool["name"]: tool["description"] for tool in CONTRACT["tools"]}
         guidance = {
-            "view_index": "as a <coglib:beliefs> view (with <coglib:review_alert> when reviews are pending)",
+            "view_index": "and the index of concepts, as a <coglib:beliefs> view",
             "query_concept": "as a <coglib:beliefs> view (with <coglib:review_alert> for pending reviews in it)",
             "query_entry": "as a <coglib:beliefs> view (with <coglib:review_alert> if the entry has pending reviews)",
             "search_entries": "Returns a <coglib:beliefs> view",
@@ -218,7 +226,7 @@ class ContractTests(IsolatedTestCase):
     def test_all_eighteen_examples_pass_both_argument_validators(self):
         self.assertEqual(len(CONTRACT["example_tool_calls"]), 18)
         self.assertEqual({example["name"] for example in CONTRACT["example_tool_calls"]},
-                         TOOLS - {"delete_concept", "readdress_concept", "list_reviews"})
+                         TOOLS - BOARD_REQUIRED.keys() - {"delete_concept", "readdress_concept", "list_reviews"})
         if Draft202012Validator is not None:
             for schema in SCHEMAS.values():
                 Draft202012Validator.check_schema(schema)

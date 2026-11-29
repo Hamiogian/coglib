@@ -330,7 +330,7 @@ def _read_pointer(workspace: Path) -> dict | None:
     return None
 
 
-def _write_pointer(path: Path, info: dict) -> None:
+def _write_json(path: Path, info: dict) -> None:
     temp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
     temp_path = Path(temp.name)
     try:
@@ -341,9 +341,27 @@ def _write_pointer(path: Path, info: dict) -> None:
         temp_path.unlink(missing_ok=True)
 
 
+def _read_diary_thresholds(path: Path) -> dict:
+    try:
+        try:
+            values = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            values = contract.DEFAULT_DIARY_THRESHOLDS.copy()
+        for key in contract.DEFAULT_DIARY_THRESHOLDS:
+            if (value := os.getenv("COGLIB_DIARY_" + key.upper())) is not None:
+                values[key] = int(value)
+        contract.validate_diary_thresholds(**values)
+        return values
+    except (ValueError, TypeError, errors.CoglibError):
+        print("Invalid diary thresholds; using workspace defaults.", file=sys.stderr)
+        return contract.DEFAULT_DIARY_THRESHOLDS.copy()
+
+
 class WorkspaceDaemon:
     def __init__(self, registry: Registry, socket_path: Path, stopping: Event):
         self.registry = registry
+        self.thresholds_path = registry.root / "diary-thresholds.json"
+        self.diary_thresholds = _read_diary_thresholds(self.thresholds_path)
         self.workspace_fs_id = _workspace_fs_id(registry.workspace)
         self.socket_path = socket_path
         self.admin_socket_path = socket_path.with_name("admin.sock")
@@ -393,7 +411,7 @@ class WorkspaceDaemon:
             return gate
 
     def _engine(self, library_id: str) -> LibraryEngine:
-        return LibraryEngine(self.registry.library_path(library_id), library_id)
+        return LibraryEngine(self.registry.library_path(library_id), library_id, **self.diary_thresholds)
 
     def _check_running(self) -> None:
         if self.stopping.is_set():
@@ -537,6 +555,13 @@ class WorkspaceDaemon:
 
     def admin(self, method: str, params: dict):
         self._check_running()
+        if method == "admin_diary_thresholds":
+            with self._binding_lock:
+                if params:
+                    contract.validate_diary_thresholds(**params)
+                    _write_json(self.thresholds_path, params)
+                    self.diary_thresholds = _read_diary_thresholds(self.thresholds_path)
+                return self.diary_thresholds.copy()
         if method == "admin_status":
             online = self._online()
             return {
@@ -741,7 +766,7 @@ def _serve(workspace: Path) -> None:
                     path.chmod(0o600)
                     server.server_activate()
                     servers.append(server)
-                _write_pointer(pointer, daemon.runtime_info())
+                _write_json(pointer, daemon.runtime_info())
                 while not stopping.is_set():
                     readable, _, _ = select.select(servers, [], [], 0.1)
                     for server in readable:

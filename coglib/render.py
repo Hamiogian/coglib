@@ -3,8 +3,8 @@
 import json
 import re
 
-from .contract import RENDER_TEXTS, REQUIREMENTS
-from .engine import CONCEPT_ACTIONS, ENTRY_ACTIONS
+from .contract import BOARD_TEXTS, RENDER_TEXTS, REQUIREMENTS, format_kb
+from .engine import BOARD_WRITES, CONCEPT_ACTIONS, ENTRY_ACTIONS
 
 
 def _attr(value: str) -> str:
@@ -128,20 +128,21 @@ def _folded_concept(concept: dict) -> str:
     )
 
 
-def _expanded_concept(concept: dict) -> str:
+def _expanded_concept_units(concept: dict) -> list[str]:
     lines = [
         f"## {concept['concept_ip']} — {concept['name']} ({_entries_label(concept['entry_count'])})",
         f"understanding: {concept['understanding']}",
     ]
     if related := _related_line(concept.get("related_concepts")):
         lines.append(related)
+    first_end = len(lines) + 1  # Heading, context and the first entry (or the empty marker).
     entries = concept["entries"]
     if not entries:
         lines.append(RENDER_TEXTS["no_beliefs"])
     for entry in entries:
         pending = " [pending review]" if entry.get("has_pending_reviews") else ""
         lines.append(f"- {entry['entry_ip']} [{entry['confidence']}]{pending}: {entry['belief']}")
-    return "\n".join(lines)
+    return ["\n".join(lines[:first_end]), *lines[first_end:]]
 
 
 def _library_label(result: dict) -> tuple[str, str]:
@@ -150,36 +151,121 @@ def _library_label(result: dict) -> tuple[str, str]:
     return library_id, name if name is not None else "unnamed"
 
 
-def _render_view_index(result: dict) -> str:
-    library_id, name = _library_label(result)
+_INDEX_PART_BYTES = 8192
+_DIARY_NEAR_LIMIT_BYTES = 1024  # the buffer is all but used up: the firm tone starts here
+
+
+def _diary_notice(diary: dict, *, in_index: bool = False) -> str | None:
+    size, limit = diary["size_bytes"], diary["limit_bytes"]
+    if diary.get("ready_to_close"):
+        key = "ready_to_close"
+    elif size > limit - _DIARY_NEAR_LIMIT_BYTES and size > diary["trigger_bytes"]:
+        key = "absorb_now"
+    elif size > diary["trigger_bytes"]:
+        key = "absorb_invitation"
+    else:
+        return None
+    return BOARD_TEXTS[key].format(size=format_kb(size), limit=format_kb(limit),
+                                   fallback=format_kb(diary["fallback_bytes"]))
+
+
+def index_parts(result: dict) -> list[str]:
+    """Pack the rendered body, counting separators and continuation headings within the budget."""
+    parts = []
+    chunks = []
+    used = 0
+
+    def append(unit: str, separator: str = "\n\n", continued: str = "") -> None:
+        nonlocal used
+        size = len(unit.encode("utf-8"))
+        if chunks and used + len(separator) + size > _INDEX_PART_BYTES:
+            parts.append("".join(chunks))
+            chunks.clear()
+            used = 0
+        prefix = separator if chunks else continued
+        chunks.extend((prefix, unit))
+        used += len(prefix.encode("utf-8")) + size
+
+    _, name = _library_label(result)
     concepts = result["concepts"]
     heading = "# Cognitive library " + re.sub(r"[\r\n]+", " ", name)
-    if not concepts:
-        body = f"{heading}\nThis library has no concepts yet. Create one with create_concept to start."
+    expanded = [concept for concept in concepts if "entries" in concept]
+    folded = [concept for concept in concepts if "entries" not in concept]
+    if concepts:
+        heading += f" — {len(concepts)} concepts: {len(expanded)} expanded, {len(folded)} folded"
+    append(_with_review_alert(heading, result.get("pending_reviews")))
+    goal_key = "index_goal" if result["goal"] else "index_goal_empty"
+    append(BOARD_TEXTS[goal_key].format(goal=result["goal"]))
+    diary = result["diary"]
+    if text := diary["text"]:
+        lines = text.removesuffix("\n").split("\n")
+        if text.endswith("\n"):
+            lines[-1] += "\n"
+        append(BOARD_TEXTS["index_diary_heading"].format() + "\n" + lines[0])
+        for line in lines[1:]:
+            append(line, "\n", BOARD_TEXTS["index_diary_continued"].format() + "\n")
+        if notice := _diary_notice(diary, in_index=True):
+            append(notice, "\n")
     else:
-        expanded = [concept for concept in concepts if "entries" in concept]
-        folded = [concept for concept in concepts if "entries" not in concept]
-        sections = [
-            f"{heading} — {len(concepts)} concepts: {len(expanded)} expanded, {len(folded)} folded"
-        ]
-        sections.extend(_expanded_concept(concept) for concept in expanded)
-        if folded:
-            sections.append("\n".join([
-                "## Folded concepts (read with query_concept or search_entries)",
-                *(_folded_concept(concept) for concept in folded),
-            ]))
-        body = "\n\n".join(sections)
+        append(BOARD_TEXTS["index_diary_empty"].format())
+    if not concepts:
+        append("This library has no concepts yet. Create one with create_concept to start.")
+    for concept in expanded:
+        units = _expanded_concept_units(concept)
+        whole = "\n".join(units)
+        if len(whole.encode("utf-8")) <= _INDEX_PART_BYTES:
+            append(whole)
+        else:
+            append(units[0])
+            continued = BOARD_TEXTS["index_concept_continued"].format(**concept) + "\n"
+            for entry in units[1:]:
+                append(entry, "\n", continued)
+    if folded:
+        append("## Folded concepts (read with query_concept or search_entries)\n" + _folded_concept(folded[0]))
+        for concept in folded[1:]:
+            append(_folded_concept(concept), "\n")
+    parts.append("".join(chunks))
+    return parts
+
+
+def _render_view_index(result: dict) -> str:
+    library_id, name = _library_label(result)
+    part_attr = ""
+    if "part" in result:
+        part_attr = f' part="{result["part"]}/{result["total_parts"]}"'
+        body = result["body"]
+    else:
+        body, = index_parts(result)
     text = (
-        f'<coglib:beliefs view="index" library="{_attr(name)}" id="{_attr(library_id)}">\n'
+        f'<coglib:beliefs view="index" library="{_attr(name)}" id="{_attr(library_id)}"{part_attr}>\n'
         f"{body}\n</coglib:beliefs>"
     )
-    return _with_review_alert(text, result.get("pending_reviews"))
+    if result.get("cursor"):
+        text += "\n" + BOARD_TEXTS["index_part_more"].format(next_part=result["part"] + 1, **result)
+    return text
+
+
+def _render_read_diary(result: dict) -> str:
+    lines = [BOARD_TEXTS["read_diary_open"].format(**result)]
+    lines.extend(f"{n}\t{line}" for n, line in enumerate(result["lines"], result["first"]))
+    lines.append(BOARD_TEXTS["read_diary_close"].format())
+    if "next_line" in result:
+        lines.append(BOARD_TEXTS["read_diary_more"].format(**result))
+    return "\n".join(lines)
+
+
+def _render_board_receipt(tool: str, result: dict) -> str:
+    receipt = BOARD_TEXTS[tool + "_receipt"].format()
+    if tool in ("write_diary", "edit_diary") and (notice := _diary_notice(result)):
+        return receipt + "\n" + notice
+    return receipt
 
 
 def _render_query_concept(result: dict) -> str:
+    body = "\n".join(_expanded_concept_units(result))
     text = (
         f'<coglib:beliefs view="concept" concept="{_attr(result["concept_ip"])}">\n'
-        f"{_expanded_concept(result)}\n</coglib:beliefs>"
+        f"{body}\n</coglib:beliefs>"
     )
     return _with_review_alert(text, result.get("pending_reviews"))
 
@@ -398,6 +484,7 @@ def _render_concept_receipt(tool_name: str, result: dict) -> str:
 _RENDERERS = {
     "list_reviews": lambda result: _render_review_alert(result.get("pending_reviews") or []) or "No pending reviews.",
     "view_index": _render_view_index,
+    "read_diary": _render_read_diary,
     "query_concept": _render_query_concept,
     "query_entry": _render_query_entry,
     "search_entries": _render_search_entries,
@@ -411,6 +498,8 @@ _RENDERERS = {
 def render_tool_result(tool_name: str, result: dict, *, is_error: bool = False) -> str:
     if is_error:
         return _render_error(result)
+    if tool_name in BOARD_WRITES:
+        return _render_board_receipt(tool_name, result)
     if tool_name in ENTRY_ACTIONS:
         return _render_entry_receipt(tool_name, result)
     if tool_name in CONCEPT_ACTIONS:

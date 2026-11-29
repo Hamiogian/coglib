@@ -11,7 +11,8 @@ from uuid import uuid4
 
 from . import errors as codes
 from .contract import (
-    AUTO_REWRITE_NOTICE, CONCEPT_CAPACITY, RECEIPT_HINTS, REQUIREMENTS, RETAINED_FIELDS_NOTICE, error, validate_tool_args,
+    AUTO_REWRITE_NOTICE, CONCEPT_CAPACITY, DEFAULT_DIARY_THRESHOLDS, INVALID_ARGUMENT_REASONS,
+    RECEIPT_HINTS, REQUIREMENTS, RETAINED_FIELDS_NOTICE, error, format_kb, validate_diary_thresholds, validate_tool_args,
 )
 from .store import append_audit, json_text, metadata, now, record_request, request_receipt, set_meta, transaction
 from .tokens import extract_references, rewrite_references_single_pass, validate_entry_ip, validate_non_blank_text
@@ -31,7 +32,8 @@ CONCEPT_ACTIONS = {
     "delete_concept": "delete", "move_entry": "move_entry", "differentiate_concept": "differentiate",
     "merge_concept": "merge",
 }
-WRITE_ACTIONS = ENTRY_ACTIONS | CONCEPT_ACTIONS
+BOARD_WRITES = {"write_diary", "edit_diary", "close_diary", "set_goal"}
+WRITE_ACTIONS = ENTRY_ACTIONS | CONCEPT_ACTIONS | {name: name for name in BOARD_WRITES}
 
 _ENTRY_ADDRESSES = """
 WITH addressed AS (
@@ -246,7 +248,7 @@ def _encode_cursor(binding: list, offset: int) -> str:
     return base64.urlsafe_b64encode(checked).decode("ascii").rstrip("=")
 
 
-def _decode_cursor(cursor: str, binding: list) -> int:
+def _unpack_cursor(cursor: str) -> tuple[list, int]:
     try:
         checked = base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
         if base64.urlsafe_b64encode(checked).decode("ascii").rstrip("=") != cursor:
@@ -264,7 +266,12 @@ def _decode_cursor(cursor: str, binding: list) -> int:
             raise ValueError
     except (ValueError, TypeError, RecursionError):
         raise error(codes.INVALID_CURSOR) from None
-    if saved_binding != binding:
+    return saved_binding, offset
+
+
+def _decode_cursor(cursor: str, binding: list) -> int:
+    saved, offset = _unpack_cursor(cursor)
+    if saved != binding:
         raise error(codes.STALE_CURSOR)
     return offset
 
@@ -627,20 +634,103 @@ def _retained_notice(retained: list[str], changes: dict) -> str:
     return f"belief changed; your existing {kept} {verb} kept unchanged. Check that {pronoun} the new belief."
 
 
+def _current_page(db: sqlite3.Connection) -> sqlite3.Row:
+    return db.execute("SELECT page, text, was_over_trigger FROM diary_pages WHERE closed_at IS NULL").fetchone()
+
+
 class LibraryEngine:
-    def __init__(self, db_path: Path, library_id: str):
+    def __init__(self, db_path: Path, library_id: str, *,
+                 trigger_bytes: int = DEFAULT_DIARY_THRESHOLDS["trigger_bytes"],
+                 buffer_bytes: int = DEFAULT_DIARY_THRESHOLDS["buffer_bytes"],
+                 fallback_bytes: int = DEFAULT_DIARY_THRESHOLDS["fallback_bytes"]):
+        validate_diary_thresholds(trigger_bytes, buffer_bytes, fallback_bytes)
         self.db_path = Path(db_path)
         self.library_id = library_id
+        self.trigger_bytes = trigger_bytes
+        self.limit_bytes = trigger_bytes + buffer_bytes
+        self.fallback_bytes = fallback_bytes
 
-    def view_index(self, expanded_concepts: list[str] | None = None) -> dict:
+    def _diary_sizes(self, size: int) -> dict:
+        return {"size_bytes": size, "trigger_bytes": self.trigger_bytes,
+                "limit_bytes": self.limit_bytes, "fallback_bytes": self.fallback_bytes}
+
+    def _boards(self, db: sqlite3.Connection, page: sqlite3.Row | None = None) -> dict:
+        goal = db.execute("SELECT text FROM goal WHERE id = 1").fetchone()
+        text = (page if page is not None else _current_page(db))["text"]
+        return {
+            "goal": goal["text"] if goal else None,
+            "diary": {"text": text, **self._diary_sizes(len(text.encode("utf-8")))},
+        }
+
+    def view_index(self, expanded_concepts: list[str] | None = None, cursor: str | None = None) -> dict:
+        from .render import index_parts
+
         args = {} if expanded_concepts is None else {"expanded_concepts": expanded_concepts}
+        if cursor is not None:
+            args["cursor"] = cursor
         validate_tool_args("view_index", args)
         with transaction(self.db_path) as db:
             identity = metadata(db)
-            return {
-                "library_id": identity["library_id"], "library_name": identity["library_name"],
-                **_index(db, expanded_concepts),
-            }
+            page = _current_page(db)
+            library = {"library_id": identity["library_id"], "library_name": identity["library_name"]}
+            generation = identity["content_generation"]
+            page_binding = ["view_index", page["page"], identity["diary_revision"]]
+            part = 1
+            if cursor is not None:
+                saved, part = _unpack_cursor(cursor)
+                saved_library, choices, saved_generation = saved
+                if choices[:1] != ["view_index"]:
+                    raise error(codes.STALE_CURSOR)
+                if len(choices) != 5:
+                    raise error(codes.INVALID_CURSOR)
+                _, saved_page, saved_revision, expanded_concepts, saved_digest = choices
+                if (type(saved_page) is not int or type(saved_revision) is not int
+                        or not isinstance(expanded_concepts, list) or not isinstance(saved_digest, str)
+                        or not all(isinstance(ip, str) for ip in expanded_concepts)):
+                    raise error(codes.INVALID_CURSOR)
+                if (saved_library != identity["library_id"] or saved_generation != generation
+                        or choices[:3] != page_binding):
+                    raise error(codes.STALE_CURSOR)
+            result = {**library, **self._boards(db, page), **_index(db, expanded_concepts)}
+            parts = index_parts(result)
+            if cursor is None and len(parts) == 1:
+                return result
+
+            expanded = [concept["concept_ip"] for concept in result["concepts"] if "entries" in concept]
+            # Goal, review and usage-order changes can move boundaries without advancing content_generation.
+            digest = hashlib.sha256()
+            for body in parts:
+                digest.update(hashlib.sha256(body.encode("utf-8")).digest())
+            view_digest = digest.hexdigest()
+            if cursor is not None and (expanded != expanded_concepts or view_digest != saved_digest
+                                       or not 2 <= part <= len(parts)):
+                raise error(codes.STALE_CURSOR)
+            binding = [identity["library_id"], [*page_binding, expanded, view_digest], generation]
+            return {**library, "body": parts[part - 1], "part": part, "total_parts": len(parts),
+                    "cursor": _encode_cursor(binding, part + 1) if part < len(parts) else None}
+
+    def read_diary(self, from_line: int = 1) -> dict:
+        validate_tool_args("read_diary", {"from_line": from_line})
+        with transaction(self.db_path) as db:
+            text = _current_page(db)["text"]
+        lines = text.removesuffix("\n").split("\n") if text else []
+        total = len(lines)
+        if from_line > max(1, total):
+            raise error(codes.INVALID_ARGUMENT, field="arguments.from_line",
+                        reason=INVALID_ARGUMENT_REASONS["from_line_out_of_range"].format(total=total))
+        shown = []
+        used = 0
+        for index in range(from_line - 1, total):
+            line = lines[index]
+            used += len(line.encode("utf-8"))
+            if shown and used > 8192:
+                break
+            shown.append(line)
+        last = from_line - 1 + len(shown)
+        return {
+            "first": from_line if total else 0, "last": last, "total": total, "lines": shown,
+            **({"next_line": last + 1} if last < total else {}),
+        }
 
     def list_reviews(self) -> dict:
         """List every pending review without changing library usage or content state."""
@@ -721,20 +811,75 @@ class LibraryEngine:
         validate_tool_args(tool, args)
         validate_non_blank_text(actor, "actor")
         action = WRITE_ACTIONS[tool]
-        apply = self._write_entry if tool in ENTRY_ACTIONS else self._manage_concept
         with transaction(self.db_path, write=True) as db:
             receipt = request_receipt(db, tool, args)
             if receipt is None:
-                receipt, audit = apply(db, {**args, "action": action})
+                if tool in BOARD_WRITES:
+                    receipt, audit = self._write_board(db, tool, args, actor), True
+                else:
+                    apply = self._write_entry if tool in ENTRY_ACTIONS else self._manage_concept
+                    receipt, audit = apply(db, {**args, "action": action})
                 if audit:
+                    if tool in ("create_entry", "update_entry", "delete_entry"):
+                        db.execute(
+                            """INSERT OR IGNORE INTO diary_page_changes(page, entry_ip)
+                               SELECT page, ? FROM diary_pages WHERE closed_at IS NULL""", (args["entry_ip"],),
+                        )
                     append_audit(db, actor, tool, action, receipt)
                 record_request(db, tool, args, receipt)
             if tool in CONCEPT_ACTIONS:
                 subject_field = "entry_ip" if tool == "move_entry" else "concept_ip"
                 receipt.setdefault(subject_field, args[subject_field])
-            if reminder := _reviews(db):
+            if tool not in BOARD_WRITES and (reminder := _reviews(db)):
                 receipt["pending_reviews_reminder"] = reminder
             return receipt
+
+    def _write_board(self, db: sqlite3.Connection, tool: str, args: dict, actor: str) -> dict:
+        if tool == "set_goal":
+            db.execute("INSERT OR REPLACE INTO goal(id, text, set_at) VALUES (1, ?, ?)", (args["text"], now()))
+            return {}
+
+        db.execute("UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'diary_revision'")
+        page, text, was_over_trigger = _current_page(db)
+        current_size = len(text.encode("utf-8"))
+        if tool == "close_diary":
+            if not text.strip():
+                raise error(codes.DIARY_EMPTY)
+            if current_size > self.fallback_bytes:
+                raise error(codes.DIARY_NOT_ABSORBED, page_size=format_kb(current_size),
+                            fall_back=format_kb(self.fallback_bytes))
+            stamp = now()
+            db.execute("UPDATE diary_pages SET closed_at = ? WHERE page = ?", (stamp, page))
+            db.execute("INSERT INTO diary_pages(page, text, opened_at) VALUES (?, ?, ?)", (page + 1, text, stamp))
+            return {}
+        if tool == "write_diary":
+            separator = "\n" if text and not text.endswith("\n") else ""
+            text += separator + args["text"]
+        else:
+            old = args["old_text"]
+            start = text.find(old)
+            if start < 0:
+                raise error(codes.DIARY_TEXT_NOT_FOUND)
+            if text.find(old, start + 1) >= 0:
+                raise error(codes.DIARY_TEXT_AMBIGUOUS)
+            text = text[:start] + args["new_text"] + text[start + len(old):]
+        size = len(text.encode("utf-8"))
+        if size > self.limit_bytes and size > current_size:
+            raise error(codes.DIARY_FULL, page_size=format_kb(current_size),
+                        limit=format_kb(self.limit_bytes), fall_back=format_kb(self.fallback_bytes))
+
+        was_over_trigger = was_over_trigger or max(current_size, size) > self.trigger_bytes
+        db.execute("UPDATE diary_pages SET text = ?, was_over_trigger = ? WHERE page = ?",
+                   (text, was_over_trigger, page))
+        db.execute(
+            """INSERT INTO diary_log(page, seq, tool, text, old_text, new_text, at, session_id)
+               SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ? FROM diary_log WHERE page = ?""",
+            (page, tool, args.get("text"), args.get("old_text"), args.get("new_text"), now(), actor, page),
+        )
+        receipt = self._diary_sizes(size)
+        if tool == "edit_diary" and was_over_trigger and size <= self.fallback_bytes:
+            receipt["ready_to_close"] = True
+        return receipt
 
     def write_entry(self, action: str | None = None, entry_ip: str | None = None, *, actor: str = "ai", **fields) -> dict:
         tool = next((name for name, value in ENTRY_ACTIONS.items() if value == action), None)
@@ -888,7 +1033,7 @@ class LibraryEngine:
 
     def admin_inspect(self) -> dict:
         with transaction(self.db_path) as db:
-            return {**metadata(db), **_index(db)}
+            return {**metadata(db), **self._boards(db), **_index(db)}
 
     def admin_entry(self, entry_ip: str) -> dict:
         validate_tool_args("query_entry", {"entry_ip": entry_ip})

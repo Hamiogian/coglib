@@ -17,7 +17,8 @@ from coglib import contract, daemon, render, store
 from coglib.engine import LibraryEngine
 from coglib.registry import Registry
 from tests import (
-    ADMIN, CONTRACT, ENTRY, ROOT, DaemonTestCase, IsolatedTestCase, PROCESS_TIMEOUT, TIMEOUT, db_rows,
+    ADMIN, CONTRACT, EMPTY_BOARDS, ENTRY, ROOT, DaemonTestCase, IsolatedTestCase, PROCESS_TIMEOUT, TIMEOUT, db_rows,
+    downgrade_to_v1,
 )
 
 
@@ -57,8 +58,8 @@ class MCPEndToEndTests(DaemonTestCase):
         frontend.send("notifications/initialized", notification=True)
         self.assertEqual(frontend.call("ping"), {})
         tools = frontend.call("tools/list")["tools"]
-        readonly = {"coglib_guide", "list_libraries", "view_index", "search_entries", "list_reviews"}
-        self.assertEqual(len(tools), 20)
+        readonly = {"coglib_guide", "list_libraries", "view_index", "search_entries", "list_reviews", "read_diary"}
+        self.assertEqual(len(tools), 25)
         self.assertEqual({tool["name"] for tool in tools if tool.get("annotations", {}).get("readOnlyHint") is True},
                          readonly)
         expected = {
@@ -126,7 +127,7 @@ class MCPEndToEndTests(DaemonTestCase):
         library_id = self.assert_tool(frontend, "bind_library", {})["library_id"]
         initial = self.assert_tool(frontend, "view_index", {})
         self.assertEqual(initial, {
-            "library_id": library_id, "library_name": None, "concepts": [], "pending_reviews": [],
+            **EMPTY_BOARDS, "library_id": library_id, "library_name": None, "concepts": [], "pending_reviews": [],
         })
         for invalid in ({"name": "\t　"}, rename | {"library_id": library_id}):
             self.assert_tool(frontend, "rename_library", invalid, code="INVALID_ARGUMENT")
@@ -214,6 +215,22 @@ class MCPEndToEndTests(DaemonTestCase):
 
 
 class AdminCLITests(DaemonTestCase):
+    def test_diary_thresholds_print_and_apply_to_a_bound_session(self):
+        owner, _ = self.library()
+        self.assertEqual(self.admin("diary-thresholds"),
+                         {"trigger_bytes": 21504, "buffer_bytes": 7168, "fallback_bytes": 7168})
+        values = {"trigger_bytes": 100, "buffer_bytes": 10, "fallback_bytes": 40}
+        self.assertEqual(self.admin("diary-thresholds", "--trigger-bytes", "100", "--buffer-bytes", "10",
+                                    "--fallback-bytes", "40"), values)
+        self.assertEqual(owner.call_tool("write_diary", {"text": "a" * 101}),
+                         {"size_bytes": 101, "trigger_bytes": 100, "limit_bytes": 110, "fallback_bytes": 40})
+        self.assertEqual(owner.call_tool("view_index", {})["diary"]["text"], "a" * 101)
+        self.assert_error("DIARY_FULL", owner.call_tool, "write_diary", {"text": "a" * 9})
+        self.assert_error("DIARY_NOT_ABSORBED", owner.call_tool, "close_diary", {})
+        owner.call_tool("edit_diary", {"old_text": "a" * 101, "new_text": "a" * 40})
+        owner.call_tool("close_diary", {})
+        self.assertEqual(owner.call_tool("read_diary", {})["lines"], ["a" * 40])
+
     def interactive(self, *args, answer, code=None):
         master, slave = pty.openpty()
         try:
@@ -319,12 +336,8 @@ class AdminCLITests(DaemonTestCase):
         owner, library_id = self.library(name="快照名称")
         self.seed(owner, belief="快照信条")
         snapshot = Path(self.admin("snapshot", library_id)["snapshot_path"])
-        with closing(sqlite3.connect(snapshot)) as db, db:
-            # Turn the snapshot into a genuine v1.0.1 library so restore must migrate it.
-            db.execute("DROP TABLE concept_relations")
-            db.execute("ALTER TABLE families DROP COLUMN name")
-            db.execute("UPDATE entries SET confidence = '中' WHERE confidence = 'medium'")
-            db.execute("UPDATE meta SET value = '1.0.1' WHERE key = 'schema_version'")
+        # Turn the snapshot into a genuine v1.0.1 library so restore must migrate it.
+        downgrade_to_v1(snapshot)
         rename = {"name": "当前名称", "request_id": "rename-after-snapshot"}
         receipt = owner.call_tool("rename_library", rename)
         owner.call_tool("update_entry", {"entry_ip": "A-1", "belief": "新的信条"})
@@ -336,7 +349,7 @@ class AdminCLITests(DaemonTestCase):
         self.assertEqual(index["concepts"][0]["entries"][0]["belief"], "快照信条")
         self.assertEqual(index["concepts"][0]["entries"][0]["confidence"], "medium")
         self.assertEqual(index["concepts"][0]["name"], "A")
-        self.assertEqual(inspected["schema_version"], "2.0.0")
+        self.assertEqual(inspected["schema_version"], "2.2.0")
         self.assertEqual(owner.call_tool("rename_library", rename), receipt)
         self.assertEqual(db_rows(self.library_path(library_id), "SELECT value FROM meta WHERE key = 'library_name'"),
                          [("当前名称",)])

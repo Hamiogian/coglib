@@ -4,10 +4,11 @@ from copy import deepcopy
 import json
 from textwrap import dedent
 import unittest
+from unittest.mock import patch
 
-from coglib import contract
+from coglib import contract, render
 from coglib.render import render_tool_result
-from tests import CONTRACT
+from tests import CONTRACT, EMPTY_BOARDS
 
 
 RENDER_TEXTS = CONTRACT["render_texts"]
@@ -26,6 +27,9 @@ BLACK_LINE = (
 GREY_LINE = "- [grey] A-1 references @NEW-1, which was revised: check it, then update or ack_review"
 BLACK_ALERT = f'<coglib:review_alert black="1" grey="0">\n{BLACK_LINE}\n</coglib:review_alert>'
 RELATED = [{"concept_ip": "B", "name": "样本"}, {"concept_ip": "Z", "name": "Other"}]
+
+
+EMPTY_BOARD_TEXT = "\n\n".join(contract.BOARD_TEXTS[key] for key in ("index_goal_empty", "index_diary_empty"))
 
 
 class RenderTests(unittest.TestCase):
@@ -103,12 +107,15 @@ class RenderTests(unittest.TestCase):
 
     def test_view_index_empty_and_unnamed(self):
         self.assert_render(
-            "view_index", {"library_id": "L-1", "library_name": None, "concepts": [], "pending_reviews": []},
+            "view_index", {**EMPTY_BOARDS, "library_id": "L-1", "library_name": None, "concepts": [], "pending_reviews": []},
             dedent("""\
                 <coglib:beliefs view="index" library="unnamed" id="L-1">
                 # Cognitive library unnamed
+
+                {boards}
+
                 This library has no concepts yet. Create one with create_concept to start.
-                </coglib:beliefs>"""),
+                </coglib:beliefs>""").format(boards=EMPTY_BOARD_TEXT),
         )
 
     def test_view_index_expands_and_folds_concepts_with_related_and_review(self):
@@ -124,12 +131,16 @@ class RenderTests(unittest.TestCase):
             ],
         }
         payload = {
-            "library_id": "L-1", "library_name": "知衡", "concepts": [folded, expanded, empty],
+            **EMPTY_BOARDS, "library_id": "L-1", "library_name": "知衡", "concepts": [folded, expanded, empty],
             "pending_reviews": [BLACK],
         }
         expected = dedent(f"""\
             <coglib:beliefs view="index" library="知衡" id="L-1">
             # Cognitive library 知衡 — 3 concepts: 2 expanded, 1 folded
+
+            {{alert}}
+
+            {{boards}}
 
             ## A — 方法论 ({RENDER_TEXTS["belief_count"].format(count=2)})
             understanding: 方法
@@ -143,9 +154,7 @@ class RenderTests(unittest.TestCase):
 
             ## Folded concepts (read with query_concept or search_entries)
             - B — 样本 ({RENDER_TEXTS["belief_count_one"]}): 样本库
-            </coglib:beliefs>
-
-            """) + BLACK_ALERT
+            </coglib:beliefs>""").format(alert=BLACK_ALERT, boards=EMPTY_BOARD_TEXT)
         self.assert_render("view_index", payload, expected)
 
     def test_view_index_character_savings(self):
@@ -161,7 +170,7 @@ class RenderTests(unittest.TestCase):
             }
             for ip in "ABC"
         ]
-        payload = {"library_id": "L-1", "library_name": "主体", "concepts": concepts, "pending_reviews": []}
+        payload = {**EMPTY_BOARDS, "library_id": "L-1", "library_name": "主体", "concepts": concepts, "pending_reviews": []}
         rendered = render_tool_result("view_index", payload)
         raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         self.assertLess(len(rendered), len(raw) * 0.6)
@@ -169,12 +178,24 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("<coglib:review_alert", rendered)
         self.assertNotIn("related:", rendered)
 
+    def test_review_alert_and_multiline_goal_are_indivisible_units(self):
+        goal = "x" * 140 + "\ny"
+        heading = "# Cognitive library unnamed\n\n" + BLACK_ALERT
+        goal_block = contract.BOARD_TEXTS["index_goal"].format(goal=goal)
+        payload = {**EMPTY_BOARDS, "library_id": "L-1", "goal": goal, "concepts": [], "pending_reviews": [BLACK]}
+        # Leave room for the goal's heading alone at the end of part 1.
+        with patch.object(render, "_INDEX_PART_BYTES", len(heading.encode()) + 50):
+            parts = render.index_parts(payload)
+        self.assertEqual(parts[0], heading)
+        self.assertEqual(parts[1], goal_block)
+        self.assertTrue(parts[2].startswith(contract.BOARD_TEXTS["index_diary_empty"]))
+
     def test_view_index_attribute_escaping(self):
-        payload = {"library_id": "L-1", "library_name": '主"体\r\n甲\r乙\n丙', "concepts": []}
+        payload = {**EMPTY_BOARDS, "library_id": "L-1", "library_name": '主"体\r\n甲\r乙\n丙', "concepts": []}
         lines = render_tool_result("view_index", payload).splitlines()
         self.assertEqual(lines[0], """<coglib:beliefs view="index" library="主'体 甲 乙 丙" id="L-1">""")
         self.assertEqual(lines[1], '# Cognitive library 主"体 甲 乙 丙')
-        self.assertEqual(len(lines), 4)
+        self.assertEqual(len(lines), 6 + len(EMPTY_BOARD_TEXT.splitlines()))
         self.assertEqual(payload["library_name"], '主"体\r\n甲\r乙\n丙')
 
     def test_query_concept_normal_empty_and_pending_reviews(self):

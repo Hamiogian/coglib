@@ -15,7 +15,7 @@ import tempfile
 import time
 import tomllib
 
-from .contract import ADAPTER_TEXTS, SERVER_VERSION
+from .contract import ADAPTER_TEXTS, SERVER_VERSION, build_standing_section
 
 _BIN = Path(__file__).resolve().with_name("bin")
 _ADAPTERS = _BIN.parents[1] / "adapters"
@@ -33,8 +33,7 @@ _PROJECT_FILES = {
     "codex": (".codex/hooks.json", "AGENTS.md"),
     "agy": (".agent/hooks.json", "GEMINI.md"),
 }
-# Where each harness's plugin lives in a project. Claude Code loads a plugin from the project's skills folder; agy
-# loads workspace plugins from .agent/plugins. Codex has no project-level plugin: its project hooks are the adapter.
+# Claude Code's former mod is removed on install. Agy still loads its workspace plugin here.
 _PLUGIN_DIRS = {"claude-code": ".claude/skills/coglib", "agy": ".agent/plugins/coglib"}
 _AGY_GROUP = "coglib-adapter"
 _RULES_BEGIN = "<!-- coglib:begin -->"
@@ -240,9 +239,9 @@ def _install_codex_hooks(path: Path, workspace: Path) -> None:
         path.write_text(updated + "\n", encoding="utf-8")
 
 
-def _install_rules(path: Path) -> None:
+def _install_rules(path: Path, text: str = ADAPTER_TEXTS["rules_anchor"]) -> None:
     original = path.read_bytes().decode("utf-8") if path.exists() else ""
-    block = f"{_RULES_BEGIN}\n{ADAPTER_TEXTS['rules_anchor']}\n{_RULES_END}"
+    block = f"{_RULES_BEGIN}\n{text}\n{_RULES_END}"
     updated, count = _RULES_BLOCK.subn(lambda match: block, original, count=1)
     if not count:
         separator = "" if not original or original.endswith("\n\n") else "\n" if original.endswith("\n") else "\n\n"
@@ -270,7 +269,7 @@ def _is_coglib_handler(handler, harness: str) -> bool:
 
 
 def _remove_claude_hooks(path: Path) -> None:
-    """Remove the v2.0 coglib command hooks from Claude Code settings; the plugin replaces them."""
+    """Remove the v2.0 coglib command hooks from Claude Code settings."""
     config = _read_json(path)
     if not config or not isinstance(config.get("hooks"), dict):
         return
@@ -331,14 +330,16 @@ def _write_text(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _install_claude_plugin(project: Path, workspace: Path) -> None:
-    source = _ADAPTERS / "claude-code" / "plugin"
-    skip = lambda relative: relative.name.endswith(".test.ts") or relative.parts[:2] == (".claude-plugin", "types")
-    config = {"admin": str(_BIN / "coglib-admin"), "workspace": str(workspace)}
-    with _replace_tree(source, project / _PLUGIN_DIRS["claude-code"], skip) as staging:
-        _write_text(staging / "coglib.json", json.dumps(config, ensure_ascii=False, indent=2) + "\n")
-    _remove_claude_hooks(project / _PROJECT_FILES["claude-code"][0])
-    _remove_rules(project / _PROJECT_FILES["claude-code"][1])
+def _install_claude(project: Path) -> None:
+    config, rules = _PROJECT_FILES["claude-code"]
+    project.mkdir(parents=True, exist_ok=True)
+    _install_rules(project / rules, build_standing_section())
+    _remove_claude_hooks(project / config)
+    mod = project / _PLUGIN_DIRS["claude-code"]
+    if mod.is_symlink():
+        mod.unlink()
+    elif mod.is_dir():
+        _remove_tree(mod)
 
 
 def _install_agy_plugin(project: Path, workspace: Path) -> None:
@@ -387,7 +388,7 @@ def _install_codex_mcp(path: Path, workspace: Path) -> None:
 
 def _install(harness: str, project: Path, workspace: Path) -> None:
     if harness == "claude-code":
-        return _install_claude_plugin(project, workspace)
+        return _install_claude(project)
     if harness == "agy":
         return _install_agy_plugin(project, workspace)
     config, rules = _PROJECT_FILES[harness]

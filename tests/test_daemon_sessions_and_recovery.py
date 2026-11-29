@@ -20,7 +20,7 @@ from coglib import daemon, store
 from coglib.engine import LibraryEngine
 from coglib.registry import Registry
 from tests import (
-    CONTRACT, ENTRY, DaemonTestCase, IsolatedTestCase, TIMEOUT, db_rows,
+    CONTRACT, EMPTY_BOARDS, ENTRY, DaemonTestCase, IsolatedTestCase, TIMEOUT, db_rows,
 )
 
 
@@ -420,7 +420,7 @@ class SessionTests(DaemonTestCase):
         self.assertEqual(engine.admin_inspect(), content_before)
         self.assertEqual(engine.admin_log(), audit_before)
         self.assertEqual(other.call_tool("view_index", {}),
-                         {"library_id": other_id, "library_name": "second", "concepts": [], "pending_reviews": []})
+                         {**EMPTY_BOARDS, "library_id": other_id, "library_name": "second", "concepts": [], "pending_reviews": []})
 
     def test_offline_owner_still_requires_approval_and_denial_preserves_owner(self):
         owner, library_id = self.library(name="offline owner")

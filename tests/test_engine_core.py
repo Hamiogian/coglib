@@ -95,7 +95,8 @@ class EntryAndIndexTests(EngineTestCase):
 
     def test_index_global_mru_sort_default_layers_override_and_reviews(self):
         families = "ABCDEFGHIJKLMNOPQ"
-        beliefs = {ip: f"{ip} " + "认识🙂" * 80 for ip in families}
+        # Keep this structured index assertion within one rendered part.
+        beliefs = {ip: f"{ip} " + "认识🙂" * 40 for ip in families}
         for ip in families:
             self.concept(ip, f"theme {ip}")
             self.create(f"{ip}-1", belief=beliefs[ip], confidence="high", **(
@@ -108,7 +109,7 @@ class EntryAndIndexTests(EngineTestCase):
         self.assertEqual(before[1]["A"], before[1]["B"])
         ordered = ["A", "B", *reversed(families[2:])]
         default = self.engine.view_index()
-        self.assertEqual(set(default), {"library_id", "library_name", "concepts", "pending_reviews"})
+        self.assertEqual(set(default), {"goal", "diary", "library_id", "library_name", "concepts", "pending_reviews"})
         self.assertEqual((default["library_id"], default["library_name"]), ("L-ACCEPTANCE", "Acceptance"))
         self.assertEqual([row["concept_ip"] for row in default["concepts"]], ordered)
         reviews = [{"entry_ip": "A-2", "target_ip": "A-1", "fields": ["explanation"],

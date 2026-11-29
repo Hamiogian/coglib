@@ -7,6 +7,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -17,7 +18,7 @@ from .contract import error
 from .errors import IDEMPOTENCY_CONFLICT, INVALID_ARGUMENT, STORAGE_ERROR
 from .tokens import canonical_args_json
 
-SCHEMA_VERSION = "2.0.0"
+SCHEMA_VERSION = "2.2.0"
 _V1_SCHEMA_VERSIONS = frozenset({"1.0.1", "1.1.0", "1.2.0"})
 
 # Storage keeps its v1 vocabulary (families, family_ip, topic_description); the contract maps it to concepts.
@@ -29,6 +30,26 @@ _RELATIONS_SCHEMA = (
     PRIMARY KEY(a_object_id, b_object_id), CHECK(a_object_id < b_object_id)
 )""",
     "CREATE INDEX idx_relation_b ON concept_relations(b_object_id)",
+)
+_BOARD_SCHEMA = (
+    """CREATE TABLE diary_pages(
+        page INTEGER PRIMARY KEY, text TEXT NOT NULL, opened_at TEXT NOT NULL, closed_at TEXT,
+        was_over_trigger INTEGER NOT NULL DEFAULT 0 CHECK(was_over_trigger IN (0, 1))
+    )""",
+    "CREATE UNIQUE INDEX idx_diary_open ON diary_pages((1)) WHERE closed_at IS NULL",
+    """CREATE TABLE diary_log(
+        page INTEGER NOT NULL REFERENCES diary_pages(page), seq INTEGER NOT NULL, tool TEXT NOT NULL,
+        text TEXT, old_text TEXT, new_text TEXT, at TEXT NOT NULL, session_id TEXT NOT NULL,
+        PRIMARY KEY(page, seq),
+        CHECK((tool = 'write_diary' AND text IS NOT NULL AND old_text IS NULL AND new_text IS NULL)
+           OR (tool = 'edit_diary' AND text IS NULL AND old_text IS NOT NULL AND new_text IS NOT NULL))
+    )""",
+    """CREATE TABLE diary_page_changes(
+        page INTEGER NOT NULL REFERENCES diary_pages(page), entry_ip TEXT NOT NULL, PRIMARY KEY(page, entry_ip)
+    )""",
+    """CREATE TABLE goal(
+        id INTEGER PRIMARY KEY CHECK(id = 1), text TEXT NOT NULL, set_at TEXT NOT NULL
+    )""",
 )
 
 _LIBRARY_SCHEMA = """
@@ -81,10 +102,16 @@ _V1_LIBRARY_COLUMNS = {
     "audit_log": "seq timestamp actor tool action summary_json",
     "idempotency_records": "request_id tool canonical_args base_receipt_json created_at",
 }
-_LIBRARY_COLUMNS = {
+_V2_LIBRARY_COLUMNS = {
     **_V1_LIBRARY_COLUMNS,
     "families": _V1_LIBRARY_COLUMNS["families"] + " name",
     "concept_relations": "a_object_id b_object_id created_revision",
+}
+_BOARD_COLUMNS = {
+    "diary_pages": "page text opened_at closed_at was_over_trigger",
+    "diary_log": "page seq tool text old_text new_text at session_id",
+    "diary_page_changes": "page entry_ip",
+    "goal": "id text set_at",
 }
 _V1_CONFIDENCE = {"高": "high", "中": "medium", "低": "low"}
 
@@ -258,6 +285,7 @@ def append_audit(db: sqlite3.Connection, actor: str, tool: str, action: str, sum
 
 def metadata(db: sqlite3.Connection) -> dict:
     values = dict(db.execute("SELECT key, value FROM meta"))
+    values["diary_revision"] = int(values["diary_revision"]) if values["schema_version"] == SCHEMA_VERSION else 0
     for field in ("revision", "content_generation", "last_used_seq"):
         values[field] = int(values[field])
     values["library_name"] = values["library_name"] or None
@@ -300,6 +328,13 @@ def remove_db_files(path: Path) -> None:
     fsync_path(path.parent)
 
 
+def _init_boards(db: sqlite3.Connection) -> None:
+    for statement in _BOARD_SCHEMA:
+        db.execute(statement)
+    db.execute("INSERT INTO diary_pages(page, text, opened_at) VALUES (1, '', ?)", (now(),))
+    db.execute("INSERT INTO meta(key, value) VALUES ('diary_revision', '0')")
+
+
 def init_library_db(db_path: Path, library_id: str, library_name: str | None) -> None:
     db_path = Path(db_path)
     try:
@@ -308,6 +343,7 @@ def init_library_db(db_path: Path, library_id: str, library_name: str | None) ->
             with closing(open_db(db_path)) as db:
                 db.executescript("BEGIN IMMEDIATE;\n" + _LIBRARY_SCHEMA)
                 with db:
+                    _init_boards(db)
                     db.executemany(
                         "INSERT INTO meta (key, value) VALUES (?, ?)",
                         {
@@ -379,9 +415,8 @@ def backup_sqlite_db(src_path: Path, dst_path: Path) -> Path:
     return dst_path
 
 
-def _migrate_v1(db: sqlite3.Connection) -> dict:
+def _migrate_v1(db: sqlite3.Connection) -> None:
     """Migrate a 1.x library to the 2.0 schema inside the caller's write transaction."""
-    previous = metadata(db)["schema_version"]
     db.execute("ALTER TABLE families ADD COLUMN name TEXT NOT NULL DEFAULT ''")
     db.execute("UPDATE families SET name = family_ip")
     for statement in _RELATIONS_SCHEMA:
@@ -390,8 +425,13 @@ def _migrate_v1(db: sqlite3.Connection) -> dict:
                    [(new, old) for old, new in _V1_CONFIDENCE.items()])
     current = metadata(db)
     set_meta(db, "content_generation", current["content_generation"] + 1)
+
+
+def _migrate_schema(db: sqlite3.Connection, version: str) -> None:
+    if version in _V1_SCHEMA_VERSIONS:
+        _migrate_v1(db)
+    _init_boards(db)
     set_meta(db, "schema_version", SCHEMA_VERSION)
-    return {"from": previous, "to": SCHEMA_VERSION}
 
 
 def library_schema_version(path: Path) -> str:
@@ -399,48 +439,59 @@ def library_schema_version(path: Path) -> str:
         return metadata(db)["schema_version"]
 
 
+def _has_pre_board_v2_schema(version: str) -> bool:
+    return version == "2.0.0" or (isinstance(version, str) and re.fullmatch(r"2\.1\.[0-9]+", version) is not None)
+
+
 def migrate_library_db(path: Path, backup_path: Path, actor: str = "system") -> dict | None:
-    """Back up and migrate a live 1.x library; return None when it is already current."""
+    """Back up and migrate a live library; return None when it is already current."""
     path = Path(path)
     version = library_schema_version(path)
     if version == SCHEMA_VERSION:
         return None
-    if version not in _V1_SCHEMA_VERSIONS:
+    if version not in _V1_SCHEMA_VERSIONS and not _has_pre_board_v2_schema(version):
         raise error(STORAGE_ERROR, reason=f"unsupported library schema_version {version}")
     backup_sqlite_db(path, backup_path)
     with transaction(path, write=True) as db:
         if metadata(db)["schema_version"] == SCHEMA_VERSION:
             return None
-        summary = {**_migrate_v1(db), "backup": str(backup_path)}
+        _migrate_schema(db, version)
+        summary = {"from": version, "to": SCHEMA_VERSION, "backup": str(backup_path)}
         append_audit(db, actor, "migrate", "schema_migration", summary)
     return summary
 
 
-def _snapshot_layout(db: sqlite3.Connection) -> str:
-    found = {
-        table: [row[1] for row in db.execute(f"PRAGMA table_info({table})")] for table in _LIBRARY_COLUMNS
-    }
-    if all(found[table] == columns.split() for table, columns in _LIBRARY_COLUMNS.items()):
-        return "v2"
-    if not found["concept_relations"] and all(
-        found[table] == columns.split() for table, columns in _V1_LIBRARY_COLUMNS.items()
-    ):
-        return "v1"
-    raise error(STORAGE_ERROR, reason="invalid coglib snapshot schema")
+def _validate_snapshot_layout(db: sqlite3.Connection, version: str) -> None:
+    current = _V2_LIBRARY_COLUMNS | _BOARD_COLUMNS
+    if version == SCHEMA_VERSION:
+        expected = current
+    elif _has_pre_board_v2_schema(version):
+        expected = _V2_LIBRARY_COLUMNS
+    elif version in _V1_SCHEMA_VERSIONS:
+        expected = _V1_LIBRARY_COLUMNS
+    else:
+        raise error(STORAGE_ERROR, reason="invalid coglib snapshot metadata")
+    for table in current:
+        found = [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
+        if found != expected.get(table, "").split():
+            raise error(STORAGE_ERROR, reason="invalid coglib snapshot schema")
+    if version == SCHEMA_VERSION:
+        count = db.execute("SELECT COUNT(*) FROM diary_pages WHERE closed_at IS NULL").fetchone()[0]
+        if count != 1:
+            raise error(STORAGE_ERROR, reason="invalid coglib snapshot schema")
 
 
 def _validate_snapshot(db: sqlite3.Connection) -> dict:
-    layout = _snapshot_layout(db)
     if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
         raise error(STORAGE_ERROR, reason="invalid coglib snapshot")
     if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise error(STORAGE_ERROR, reason="snapshot failed foreign key validation")
     saved = metadata(db)
-    expected = _V1_SCHEMA_VERSIONS if layout == "v1" else {SCHEMA_VERSION}
+    _validate_snapshot_layout(db, saved["schema_version"])
     if (
-        saved["schema_version"] not in expected or not saved["library_id"]
+        not saved["library_id"]
         or (saved["library_name"] is not None and not isinstance(saved["library_name"], str))
-        or any(saved[key] < 0 for key in ("revision", "content_generation", "last_used_seq"))
+        or any(saved[key] < 0 for key in ("revision", "content_generation", "last_used_seq", "diary_revision"))
     ):
         raise error(STORAGE_ERROR, reason="invalid coglib snapshot metadata")
     return saved
@@ -481,7 +532,7 @@ def restore_library_db(live_db_path: Path, snapshot_path: Path, actor: str = "ad
                     staged.execute("BEGIN IMMEDIATE")
                     with staged:
                         if saved["schema_version"] != SCHEMA_VERSION:
-                            _migrate_v1(staged)
+                            _migrate_schema(staged, saved["schema_version"])
                         staged.execute("DELETE FROM audit_log")
                         staged.execute("DELETE FROM sqlite_sequence WHERE name = 'audit_log'")
                         if audit_sequence is not None:
@@ -495,7 +546,6 @@ def restore_library_db(live_db_path: Path, snapshot_path: Path, actor: str = "ad
                             "INSERT INTO idempotency_records VALUES (?, ?, ?, ?, ?)", idempotency_rows
                         )
                         set_meta(staged, "library_name", current["library_name"])
-                        set_meta(staged, "schema_version", current["schema_version"])
                         set_meta(staged, "content_generation", result["content_generation"])
                         append_audit(staged, actor, "restore", "restore", result)
                     staged.backup(live)

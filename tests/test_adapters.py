@@ -288,7 +288,7 @@ class AdapterInstallTests(IsolatedTestCase):
         self.assertTrue(contents.startswith(prefix))
         self.assertEqual(contents.count(expected), 1)
 
-    def test_claude_installs_the_plugin_and_retires_v2_0_hooks_and_anchor(self):
+    def test_claude_replaces_anchor_and_retires_mod_and_v2_0_hooks(self):
         path = self.project / ".claude" / "settings.json"
         path.parent.mkdir()
         unrelated = {"type": "command", "command": "./unrelated"}
@@ -307,25 +307,27 @@ class AdapterInstallTests(IsolatedTestCase):
         plugin = self.project / ".claude" / "skills" / "coglib"
         (plugin / "stale.txt").parent.mkdir(parents=True)
         (plugin / "stale.txt").write_text("from an older install")
-        files = [plugin / ".claude-plugin" / "plugin.json", plugin / "hooks" / "hooks.json",
-                 plugin / "hooks" / "register.ts", plugin / "coglib.json"]
-        self.install_twice("claude-code", path, rules, *files)
+        self.install_twice("claude-code", path, rules)
 
         settings = json.loads(path.read_bytes())
         self.assertEqual(settings, {"permissions": {"allow": ["Read"]}, "hooks": {
             "PreToolUse": [{"matcher": "Write", "hooks": [unrelated]}],
             "PostToolUse": [{"matcher": BIND_TOOL, "hooks": [unrelated]}],
         }})
-        self.assertEqual(rules.read_bytes(), b"# Project rules\r\n\r\nKeep this text.\r\n")
-        source = ROOT / "adapters" / "claude-code" / "plugin"
-        self.assertEqual(sorted(str(item.relative_to(plugin)) for item in plugin.rglob("*") if item.is_file()),
-                         [".claude-plugin/plugin.json", "coglib.json", "hooks/hooks.json", "hooks/register.ts"])
-        for relative in (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/register.ts"):
-            self.assertEqual((plugin / relative).read_bytes(), (source / relative).read_bytes())
-        self.assertEqual(json.loads((plugin / "coglib.json").read_bytes()), {
-            "admin": str(ROOT / "coglib" / "bin" / "coglib-admin"), "workspace": str(self.workspace),
-        })
-        self.assertEqual([item.name for item in plugin.parent.iterdir()], ["coglib"])
+        block = f"<!-- coglib:begin -->\n{contract.build_standing_section()}\n<!-- coglib:end -->\n"
+        self.assertEqual(rules.read_bytes(), b"# Project rules\r\n\r\nKeep this text.\r\n\n" + block.encode())
+        self.assertFalse(plugin.exists())
+
+    def test_claude_appends_standing_section_and_installs_into_a_new_project(self):
+        rules = self.project / "CLAUDE.md"
+        block = f"<!-- coglib:begin -->\n{contract.build_standing_section()}\n<!-- coglib:end -->\n"
+        for original in ("", "# Project"):
+            with self.subTest(original=original):
+                if original:
+                    rules.write_text(original)
+                self.install_twice("claude-code", rules)
+                self.assertEqual(rules.read_text(), (original + "\n\n" if original else "") + block)
+                self.assertFalse((self.project / ".claude").exists())
 
     def test_codex_hooks_config_and_rules(self):
         hooks = self.project / ".codex" / "hooks.json"

@@ -24,6 +24,8 @@ MCP = ROOT / "coglib" / "bin" / "coglib-mcp"
 TIMEOUT = 3
 PROCESS_TIMEOUT = 5
 CONTRACT = json.loads((ROOT / "docs" / "contract.json").read_text(encoding="utf-8"))
+EMPTY_BOARDS = {"goal": None, "diary": {"text": "", "size_bytes": 0, "trigger_bytes": 21504,
+                                       "limit_bytes": 28672, "fallback_bytes": 7168}}
 ENTRY = {
     "belief": "original belief",
     "confidence": "medium",
@@ -35,6 +37,24 @@ ENTRY = {
 def db_rows(path, sql, parameters=()):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=TIMEOUT)) as db:
         return db.execute(sql, parameters).fetchall()
+
+
+def downgrade_to_v2(db, version="2.0.0"):
+    for table in ("diary_log", "diary_page_changes", "diary_pages", "goal"):
+        db.execute(f"DROP TABLE {table}")
+    db.execute("DELETE FROM meta WHERE key = 'diary_revision'")
+    db.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (version,))
+
+
+def downgrade_to_v1(path, version="1.0.1"):
+    """Rewrite a v2 library file into the exact v1 layout, as older releases created it."""
+    with closing(sqlite3.connect(path)) as db, db:
+        downgrade_to_v2(db)
+        db.execute("DROP TABLE concept_relations")
+        db.execute("ALTER TABLE families DROP COLUMN name")
+        for new, old in (("high", "高"), ("medium", "中"), ("low", "低")):
+            db.execute("UPDATE entries SET confidence = ? WHERE confidence = ?", (old, new))
+        db.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (version,))
 
 
 class IsolatedTestCase(unittest.TestCase):

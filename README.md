@@ -1,6 +1,6 @@
 # coglib — 认知图书馆 MCP（Cognitive Library）
 
-`coglib`（v2.1.1）是为 AI 设计的跨会话**认知图谱** MCP 服务，基于纯 Python 3.12 标准库实现（零第三方运行时依赖）。每个认知库承载一个跨会话连续的认知主体：主体寄存在库中，而不在任何模型或会话中。库由 AI 亲手撰写的**概念（concept）**与**信念条目**构成，提供三层自然认知提取、由分化产生的概念关系、显式 `@IP` 认知更新反向传播与两级跨会话待复核（灰色警戒 / 黑色断链），并配套本地常驻守护进程与 WSL 后台管理 CLI。
+`coglib`（v2.2.0）是为 AI 设计的跨会话**认知图谱** MCP 服务，基于纯 Python 3.12 标准库实现（零第三方运行时依赖）。每个认知库承载一个跨会话连续的认知主体：主体寄存在库中，而不在任何模型或会话中。库由 AI 亲手撰写的**概念（concept）**与**信念条目**构成，提供三层自然认知提取、由分化产生的概念关系、显式 `@IP` 认知更新反向传播与两级跨会话待复核（灰色警戒 / 黑色断链），并配套本地常驻守护进程与 WSL 后台管理 CLI。
 
 产品系统语言（契约、工具描述、报错、AUI 视图、CLI）为英文；AI 填写的内容（概念名、理解、信条等）可用任意语言。
 
@@ -10,11 +10,11 @@
 
 - **概念与概念关系**：概念是认知中被识别为一体的那个东西，以 AI 自取的助记地址 `concept_ip`、自由命名的 `name`（≤ 120 码点）与整体理解 `understanding`（≤ 500 码点）表达。某一局部被认识清楚到足以独立时用 `differentiate` 分化，母子概念之间自动建立无向关系边；`merge` 时关系转接到目标，删除时关系消失并在回执列出；关系不传递，也不开放手动连边。
 - **元认知化 AUI**：工具结果默认只返回英文渲染视图（`coglib-mcp --result-channel text`），保证任何 Harness 都把视图交给模型；程序化调用方可用 `--result-channel both` 额外取得 `structuredContent`。认知读取以 `<coglib:beliefs>` 呈现，待复核以 `<coglib:review_alert>` 触发；每个工具结果都为 AI 正在处理的概念附上 `related:` 行，引导注意力流向相关概念；概念标题、折叠行与回执中的概念行都显示信念条数。新增、移入或合并条目后，若接收条目的概念已有 8 条及以上信念，回执会提示重新审视这些信念是否仍属同一个概念。每个概念最多容纳 10 条信念，超出时返回 `CONCEPT_FULL`。
-- **注意力特权由 Harness 适配承担**：`initialize_instructions` 只保留简短的契约说明；完整的主体关系、写入时机与概念图谱说明作为单一来源的 attention brief，由 `coglib-admin brief <library_id>` 输出，供各 Harness 适配（如 Claude Code hooks）在绑定、压缩与恢复后注入。
+- **注意力特权由 Harness 适配承担**：`initialize_instructions` 只保留简短的契约说明；完整的主体关系、写入时机与概念图谱说明作为单一来源的 attention brief，由 `coglib-admin brief <library_id>` 输出，供各 Harness 适配（如 Codex hooks）在绑定、压缩与恢复后注入。
 - **主体连续性与人工审批换绑**：同一认知库任一时刻仅绑定一个活跃会话；旧会话离线后归属仍持久保留，不同会话请求接续已有认知库立即返回 `pending_approval`，需由用户在 WSL 终端执行 `coglib-admin requests` 审批 `yes`/`no`，批准后原子切绑并即时吊销旧会话（`SESSION_REBOUND`）。
 - **主体身份与重命名**：`library_id` 为唯一且持久不变的身份标识，`library_name` 为认知主体的可读名称并在 `view_index` 顶层呈现；AI 经 `rename_library` 仅可更名自己当前绑定的主体，人类管理员经 `coglib-admin rename <library_id> <new_name>` 可按 ID 立即改名。新建与改名均允许重名并在回执中给出同名库 ID 提示；快照恢复保留当前主体名称。
-- **主体元认知与实时更新指引**：主体在库、认领为底线、身份为开放的邀请。说明与工具描述引导 AI 把主体的信念当作自己推理的起点并为之负责，在形成关键判断、规律反例或置信度变化时当即提纯入库，而将操作流水与临时待办留在库外。
-- **v1 库自动迁移**：守护进程启动时，先为 1.x 库自动拍摄迁移前快照，再迁移到 2.0.0（新增概念名与关系表、置信度 `高/中/低` 映射为 `high/medium/low`）；`restore` 恢复 v1 快照时同样自动迁移。内部存储表名沿用 v1 词汇，由契约层映射。
+- **主体元认知与实时更新指引**：主体在库、认领为底线、身份为开放的邀请。说明与工具描述引导 AI 把主体的信念当作自己推理的起点并为之负责，在形成关键判断、规律反例或置信度变化时当即提纯入库，而将工作日志与临时待办写在日记中。
+- **旧库自动迁移**：守护进程启动时，先备份 1.x、2.0.0 和 2.1.x 库，再迁移到 2.2.0 并创建空白日记首页。1.x 库同时迁移概念名、关系表和置信度；恢复旧快照时也会自动迁移。
 - **WSL 友好的常驻后台与防误改**：
   - 通用标准 stdio MCP 前端（`coglib-mcp`）按需自动唤起脱离会话的本地 Unix Domain Socket 守护进程（`flock` 单例锁 + `(st_dev, st_ino)` 防大小写别名脑裂 + 双向 `SO_PEERCRED` UID 校验 + `daemon.sock` / `admin.sock` 通道隔离 + SQLite `synchronous=FULL` 落盘与 WAL/DELETE 自动适配）。
   - 数据保存在工作区隐藏目录 `.coglib/`（`registry.db`、`libraries/<library_id>.db`、`snapshots/`、`runtime.json`），socket 与锁文件放在 Linux 原生运行时目录（`$XDG_RUNTIME_DIR/coglib/` 或 `/tmp/coglib-<uid>/`）。
@@ -32,7 +32,7 @@
 | `list_libraries` | — | `query` |
 | `bind_library` | `library_id`（仅续接时） | `name`（新建）或 `reason`（续接），`request_id` |
 | `rename_library` | `name` | `request_id` |
-| `view_index` | — | `expanded_concepts` |
+| `view_index` | — | `expanded_concepts` 或 `cursor` |
 | `query_concept` | `concept_ip` | — |
 | `query_entry` | `entry_ip` | — |
 | `search_entries` | `query` | `mode`、`concept_ip`、`entry_ip`、`cursor`、`limit` |
@@ -47,6 +47,11 @@
 | `move_entry` | `entry_ip`、`target_concept_ip` | `target_entry_number`、`request_id` |
 | `differentiate_concept` | `concept_ip`、`new_concept_ip`、`name`、`understanding`、`entry_ips` | `entry_number_map`、`request_id` |
 | `merge_concept` | `concept_ip`、`target_concept_ip` | `entry_number_map`、`request_id` |
+| `read_diary` | — | `from_line` |
+| `write_diary` | `text` | `request_id` |
+| `edit_diary` | `old_text`、`new_text` | `request_id` |
+| `close_diary` | — | `request_id` |
+| `set_goal` | `text` | `request_id` |
 
 ```jsonl
 {"name":"create_concept","arguments":{"concept_ip":"METHOD","name":"方法论","understanding":"用反例检验推断的方法。"}}
@@ -99,6 +104,11 @@ coglib-admin snapshot <library_id>
 coglib-admin brief <library_id>      # 输出供 Harness 适配注入的 attention brief
 coglib-admin standing-section        # 输出不指名任何库的 coglib 常驻段
 
+# 查看或设置工作区日记阈值（字节）
+# 守护进程环境中的 COGLIB_DIARY_TRIGGER_BYTES、COGLIB_DIARY_BUFFER_BYTES、COGLIB_DIARY_FALLBACK_BYTES 分别覆盖对应配置
+coglib-admin diary-thresholds
+coglib-admin diary-thresholds --trigger-bytes 21504 --buffer-bytes 7168 --fallback-bytes 7168
+
 # 审批异会话换绑请求（交互输入 yes / no）
 coglib-admin requests
 
@@ -124,7 +134,7 @@ coglib-admin stop-daemon
 ./adapters/agy/coglib-hook install --project /path/to/project --workspace /path/to/workspace
 ```
 
-- Claude Code：把 mod 复制到项目的 `.claude/skills/coglib/`（用 `prompt.compose` 把不指名任何库的 coglib 常驻段放在每个会话系统提示的末尾，从第一次请求起；具体主体由绑定回执与 view_index 给出，因为 Claude Code 对已发出的系统提示逐字节复用），并移除 v2.0 写入 `.claude/settings.json` 的 coglib hooks 与 `CLAUDE.md` 中的规则块。MCP 服务仍使用用户级注册。
+- Claude Code：从 v2.2 起，install 将 coglib 常驻段写入项目的 `CLAUDE.md`，不再部署 mod，并移除旧的 `.claude/skills/coglib/` 和 v2.0 的 coglib settings hooks。MCP 服务仍使用用户级注册。
 - Codex：在 `.codex/hooks.json` 注册 PostToolUse（绑定后）与 SessionStart（resume/compact）hooks，以 developer 上下文注入系统段；补齐缺失的 coglib MCP 注册；在 `AGENTS.md` 写入条件式锚点。项目须为 Codex 的受信任项目，hooks 须经用户信任。
 - Antigravity：生成工作区插件 `.agent/plugins/coglib/`（plugin.json、mcp_config.json、hooks.json、rules/AGENTS.md），并移除 v2.0 写入 `.agent/hooks.json` 的分组与 `GEMINI.md` 中的规则块。
 

@@ -10,21 +10,14 @@ from threading import Event
 from coglib import contract, daemon, render, store
 from coglib.engine import LibraryEngine
 from coglib.registry import Registry
-from tests import ADMIN, CONTRACT, ENTRY, PROCESS_TIMEOUT, ROOT, DaemonTestCase, EngineTestCase, IsolatedTestCase, db_rows
+from tests import (
+    ADMIN, CONTRACT, ENTRY, PROCESS_TIMEOUT, ROOT, DaemonTestCase, EngineTestCase, IsolatedTestCase,
+    db_rows, downgrade_to_v1, downgrade_to_v2,
+)
 
 
 def related_ips(view):
     return [concept["concept_ip"] for concept in view["related_concepts"]]
-
-
-def downgrade_to_v1(path, version="1.0.1"):
-    """Rewrite a v2 library file into the exact v1 layout, as older releases created it."""
-    with closing(sqlite3.connect(path)) as db, db:
-        db.execute("DROP TABLE concept_relations")
-        db.execute("ALTER TABLE families DROP COLUMN name")
-        for new, old in (("high", "高"), ("medium", "中"), ("low", "低")):
-            db.execute("UPDATE entries SET confidence = ? WHERE confidence = ?", (old, new))
-        db.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (version,))
 
 
 class RelatedConceptTests(EngineTestCase):
@@ -159,18 +152,46 @@ class RelatedConceptTests(EngineTestCase):
 
 
 class MigrationTests(IsolatedTestCase):
-    def test_startup_opens_v2_0_library_without_changes_or_backups(self):
+    def test_pre_board_v2_migration_backup_can_be_restored_with_a_fresh_page(self):
+        for version in ("2.0.0", "2.1.0", "2.1.1"):
+            with self.subTest(version=version):
+                registry = Registry(self.workspace / version)
+                library_id = registry.create_library("owner")["library_id"]
+                path = registry.library_path(library_id)
+                engine = LibraryEngine(path, library_id)
+                engine.manage_concept("create", concept_ip="A", name="Alpha", understanding="Topic")
+                with closing(sqlite3.connect(path)) as db, db:
+                    downgrade_to_v2(db, version)
+                registry.reconcile_on_startup()
+                backup, = registry.snapshots_dir.iterdir()
+                self.assertEqual(store.library_schema_version(backup), version)
+                self.assertEqual(db_rows(backup, "SELECT name FROM sqlite_schema WHERE name = 'diary_pages'"), [])
+                self.assertEqual(engine.admin_log(1)[0]["summary"], {
+                    "from": version, "to": "2.2.0", "backup": str(backup),
+                })
+                self.assertEqual(db_rows(path, "SELECT page, text, closed_at FROM diary_pages"), [(1, "", None)])
+                engine.mutate("write_diary", {"text": "after migration"})
+                self.assertEqual(db_rows(path, "SELECT page, seq, text FROM diary_log"), [(1, 1, "after migration")])
+                engine.mutate("set_goal", {"text": "new goal"})
+                store.restore_library_db(path, backup)
+                self.assertEqual(store.library_schema_version(path), "2.2.0")
+                self.assertEqual(db_rows(path, "SELECT page, text, closed_at FROM diary_pages"), [(1, "", None)])
+                self.assertEqual(db_rows(path, "SELECT * FROM diary_log"), [])
+                self.assertEqual(db_rows(path, "SELECT * FROM goal"), [])
+                self.assertEqual(engine.view_index()["concepts"][0]["concept_ip"], "A")
+
+    def test_startup_opens_v2_2_library_without_changes_or_backups(self):
         registry = Registry(self.workspace)
         library_id = registry.create_library("owner")["library_id"]
         path = registry.library_path(library_id)
         engine = LibraryEngine(path, library_id)
         engine.mutate("create_concept", {"concept_ip": "A", "name": "Alpha", "understanding": "Topic"})
         engine.mutate("create_entry", {"entry_ip": "A-1", **ENTRY})
-        self.assertEqual(store.library_schema_version(path), "2.0.0")
+        self.assertEqual(store.library_schema_version(path), "2.2.0")
         before = path.read_bytes()
         Registry(self.workspace).reconcile_on_startup()
         self.assertEqual(engine.view_index()["concepts"][0]["entries"][0]["belief"], ENTRY["belief"])
-        self.assertEqual(store.library_schema_version(path), "2.0.0")
+        self.assertEqual(store.library_schema_version(path), "2.2.0")
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(list(registry.snapshots_dir.iterdir()), [])
 
@@ -191,7 +212,7 @@ class MigrationTests(IsolatedTestCase):
                 generation = int(db_rows(path, "SELECT value FROM meta WHERE key = 'content_generation'")[0][0])
                 backup = self.workspace / f"backup-{version}.db"
                 summary = store.migrate_library_db(path, backup)
-                self.assertEqual(summary, {"from": version, "to": "2.0.0", "backup": str(backup)})
+                self.assertEqual(summary, {"from": version, "to": "2.2.0", "backup": str(backup)})
                 self.assertEqual(db_rows(backup, "SELECT value FROM meta WHERE key = 'schema_version'"), [(version,)])
                 engine = LibraryEngine(path, "L-OLD")
                 concept = engine.query_concept("A")
@@ -199,7 +220,7 @@ class MigrationTests(IsolatedTestCase):
                 self.assertEqual([entry["confidence"] for entry in concept["entries"]], ["high", "low"])
                 self.assertEqual(engine.query_entry("A-2")["outbound_references"][0]["target_ip"], "A-1")
                 meta = dict(db_rows(path, "SELECT key, value FROM meta"))
-                self.assertEqual((meta["schema_version"], int(meta["content_generation"])), ("2.0.0", generation + 1))
+                self.assertEqual((meta["schema_version"], int(meta["content_generation"])), ("2.2.0", generation + 1))
                 self.assertEqual(engine.admin_log(1)[0]["action"], "schema_migration")
                 self.assertIsNone(store.migrate_library_db(path, self.workspace / "unused.db"))
                 self.assertFalse((self.workspace / "unused.db").exists())
@@ -260,7 +281,7 @@ class DaemonMigrationAndChannelTests(DaemonTestCase):
         path = self.library_path(library_id)
         downgrade_to_v1(path)
         inspected = self.admin("inspect", library_id)
-        self.assertEqual(inspected["schema_version"], "2.0.0")
+        self.assertEqual(inspected["schema_version"], "2.2.0")
         self.assertEqual(inspected["concepts"][0]["name"], "A")
         self.assertEqual(inspected["concepts"][0]["entries"][0]["confidence"], "medium")
         backup, = self.snapshots.glob(f"{library_id}-pre-v2-migration-*.db")
