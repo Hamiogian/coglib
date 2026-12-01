@@ -105,6 +105,7 @@ Views, notifications and receipts.
 - `render_texts.unrelate_concepts_receipt`
 - `render_texts.receipt_consolidated`
 - `render_texts.unlinked_mentions_hint`
+- `render_texts.missing_mentions_hint`
 - `render_texts.many_relations`
 - `board_texts.size_kb`
 - `board_texts.index_goal`

@@ -279,6 +279,10 @@ def _entry_detail(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
                 (entry_id,),
             )
         ]
+    live_outbound = {ref["target_ip"] for ref in result["outbound_references"] if ref["status"] == "live"}
+    _, missing = _bare_mentions(db, row["entry_ip"], {f: row[f] for f in _PROSE_FIELDS}, live_outbound)
+    if missing:
+        result["missing_mentions"] = missing
     result["concepts"] = _concept_views(db, [row["family_object_id"]])
     result["pending_reviews"] = _reviews(db, entry_id=entry_id)
     return result
@@ -395,21 +399,38 @@ def _submitted_references(db: sqlite3.Connection, args: dict, *, forbidden_ips: 
     return references
 
 
-def _unlinked_mentions(db: sqlite3.Connection, entry_ip: str, args: dict, linked_ips: set[str]) -> list[str]:
+def _bare_mentions(
+    db: sqlite3.Connection,
+    entry_ip: str,
+    fields: dict,
+    linked_ips: set[str],
+    *,
+    exclude_ips: set[str] | frozenset[str] = frozenset(),
+) -> tuple[list[str], list[str]]:
     unlinked: list[str] = []
-    seen = {entry_ip, *linked_ips}
+    missing: list[str] = []
+    seen = {entry_ip, *linked_ips, *exclude_ips}
+    live_concepts: set[str] | None = None
     for field in _PROSE_FIELDS:
-        if field not in args:
+        if field not in fields:
             continue
-        for span in extract_bare_mentions(args[field]):
+        for span in extract_bare_mentions(fields[field]):
             target_ip = span.target_ip
             if target_ip in seen:
                 continue
             concept_ip, _, number = target_ip.rpartition("-")
-            if len(number) <= 9 and _entry_at(db, concept_ip, int(number)) is not None:
+            if len(number) > 9:
+                continue
+            if _entry_at(db, concept_ip, int(number)) is not None:
                 unlinked.append(target_ip)
                 seen.add(target_ip)
-    return unlinked
+            else:
+                if live_concepts is None:
+                    live_concepts = {r[0] for r in db.execute("SELECT family_ip FROM families")}
+                if concept_ip in live_concepts:
+                    missing.append(target_ip)
+                    seen.add(target_ip)
+    return unlinked, missing
 
 
 def _replace_submitted_references(db: sqlite3.Connection, entry_id: str, refs_by_field: dict) -> None:
@@ -1034,8 +1055,11 @@ class LibraryEngine:
             if seen_entry_ids is not None:
                 seen_entry_ids.add(entry_id)
             ref_summary = _write_reference_summary(db, entry_id)
-            if unlinked := _unlinked_mentions(db, entry_ip, args, {ref["target_ip"] for ref in ref_summary}):
+            unlinked, missing = _bare_mentions(db, entry_ip, args, {ref["target_ip"] for ref in ref_summary})
+            if unlinked:
                 result["unlinked_mentions"] = unlinked
+            if missing:
+                result["missing_mentions"] = missing
             result.update(
                 revision=_advance_content(db, [concept_id]),
                 field_lengths={field: len(args[field]) for field in _PROSE_FIELDS},
@@ -1144,8 +1168,13 @@ class LibraryEngine:
             if notices:
                 result["auto_rewritten_references"] = notices
                 result["auto_rewrite_notice"] = AUTO_REWRITE_NOTICE
-            if unlinked := _unlinked_mentions(db, entry_ip, args, {ref["target_ip"] for ref in ref_summary}):
+            unlinked, missing = _bare_mentions(
+                db, entry_ip, args, {ref["target_ip"] for ref in ref_summary}, exclude_ips=source_ips,
+            )
+            if unlinked:
                 result["unlinked_mentions"] = unlinked
+            if missing:
+                result["missing_mentions"] = missing
             result.update(
                 revision=_advance_content(db, [concept_id]),
                 consolidated_entry_ips=source_ips_list,
@@ -1192,8 +1221,11 @@ class LibraryEngine:
                     result["retained_fields"] = retained
                     result["retained_fields_notice"] = _retained_notice(retained, changes)
         ref_summary = _write_reference_summary(db, entry_id)
-        if unlinked := _unlinked_mentions(db, entry_ip, args, {ref["target_ip"] for ref in ref_summary}):
+        unlinked, missing = _bare_mentions(db, entry_ip, args, {ref["target_ip"] for ref in ref_summary})
+        if unlinked:
             result["unlinked_mentions"] = unlinked
+        if missing:
+            result["missing_mentions"] = missing
         result.update(
             field_lengths={field: len(args.get(field, entry[field])) for field in _PROSE_FIELDS},
             references=ref_summary, affected_references=affected,

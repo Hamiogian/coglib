@@ -1186,6 +1186,7 @@
     "unrelate_concepts_receipt": "unrelate_concepts 完成：{concept_ip} 与 {other_concept_ip} 不再相关",
     "receipt_consolidated": "已深化合并：{sources} -> {target}",
     "unlinked_mentions_hint": "未建立依赖的提及：{mentions}——如果这条信念立足于它们，请写成 {at_mentions}，上游修订时会提醒你复核，分化搬迁也会自动保持地址有效。",
+    "missing_mentions_hint": "提及了不存在的条目地址：{mentions}——请核对它们是否已分化搬迁、合并或删除。",
     "many_relations": "{concept_ip} 已经关联了许多概念。关联太密会让相关提示失去指向性；只保留理解一个会改变你看另一个的联系，松散的可以用 unrelate_concepts 放开。"
   },
   "board_texts": {

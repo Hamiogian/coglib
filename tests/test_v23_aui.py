@@ -61,7 +61,51 @@ class V23EngineTests(IsolatedTestCase):
             "explanation": "Builds on A-1 again.",
         })
         self.assertNotIn("unlinked_mentions", r3)
+        self.assertNotIn("missing_mentions", r3)
         self.assertEqual([ref["target_ip"] for ref in r3["references"]], ["A-1"])
+
+    def test_missing_bare_mentions_hint_on_write_and_query(self):
+        self.call("create_concept", {"concept_ip": "A", "name": "Alpha", "understanding": "u"})
+        self.call("create_concept", {"concept_ip": "B", "name": "Beta", "understanding": "u"})
+        self.call("create_entry", {"entry_ip": "A-1", **ENTRY, "belief": "root"})
+        # Mention live A-1, missing A-9 (live concept A), and non-concept UTF-8 / NOPE-4.
+        r1 = self.call("create_entry", {
+            "entry_ip": "B-1",
+            "belief": "Uses A-1 and stale A-9 with UTF-8.",
+            "confidence": "medium",
+            "explanation": "Also mentions NOPE-4 and B-7.",
+            "evidence_chain": "See A-9.",
+        })
+        self.assertEqual(r1["unlinked_mentions"], ["A-1"])
+        self.assertEqual(r1["missing_mentions"], ["A-9", "B-7"])
+        rendered_write = render.render_tool_result("create_entry", r1)
+        self.assertIn("mentions not matching any live entry: A-9, B-7", rendered_write)
+        self.assertNotIn("UTF-8", rendered_write)
+        self.assertNotIn("NOPE-4", rendered_write)
+
+        # query_entry surfaces missing_mentions without adding unlinked_mentions noise.
+        q1 = self.call("query_entry", {"entry_ip": "B-1"})
+        self.assertEqual(q1["missing_mentions"], ["A-9", "B-7"])
+        self.assertNotIn("unlinked_mentions", q1)
+        rendered_query = render.render_tool_result("query_entry", q1)
+        self.assertIn("mentions not matching any live entry: A-9, B-7", rendered_query)
+
+        # Clean entry has no missing_mentions on query_entry.
+        q_clean = self.call("query_entry", {"entry_ip": "A-1"})
+        self.assertNotIn("missing_mentions", q_clean)
+
+        # Consolidating entries does not flag the just-consolidated source IPs as missing.
+        self.call("create_entry", {"entry_ip": "A-2", **ENTRY, "belief": "second"})
+        rc = self.call("consolidate_entries", {
+            "source_entry_ips": ["A-1", "A-2"],
+            "entry_ip": "A-1",
+            "belief": "combined",
+            "confidence": "high",
+            "explanation": "Subsumes A-2 and notes stale A-8.",
+            "evidence_chain": "evidence",
+        })
+        self.assertEqual(rc["missing_mentions"], ["A-8"])
+        self.assertNotIn("A-2", rc["missing_mentions"])
 
     def test_read_before_update_wall_resets_on_view_index_and_unlocks_on_query_entry(self):
         self.call("create_concept", {"concept_ip": "A", "name": "Alpha", "understanding": "u"})
@@ -282,9 +326,13 @@ with tempfile.TemporaryDirectory() as td:
         svc.tool(sid, "bind_library", {"name": "测试"})
         svc.tool(sid, "create_concept", {"concept_ip": "A", "name": "A — 甲", "understanding": "理解"})
         svc.tool(sid, "create_entry", {"entry_ip": "A-1", "belief": "一", "confidence": "low", "explanation": "解一", "evidence_chain": "证一"})
-        r2 = svc.tool(sid, "create_entry", {"entry_ip": "A-2", "belief": "基于 A-1", "confidence": "medium", "explanation": "解二", "evidence_chain": "证二"})
+        r2 = svc.tool(sid, "create_entry", {"entry_ip": "A-2", "belief": "基于 A-1 与旧号 A-9（UTF-8）", "confidence": "medium", "explanation": "解二", "evidence_chain": "证二"})
         t2 = render.render_tool_result("create_entry", r2)
         assert "未建立依赖的提及：A-1" in t2 and "@A-1" in t2, t2
+        assert "提及了不存在的条目地址：A-9" in t2 and "UTF-8" not in t2, t2
+        q2 = svc.tool(sid, "query_entry", {"entry_ip": "A-2"})
+        tq2 = render.render_tool_result("query_entry", q2)
+        assert "提及了不存在的条目地址：A-9" in tq2, tq2
         svc.tool(sid, "view_index", {})
         try:
             svc.tool(sid, "update_entry", {"entry_ip": "A-1", "explanation": "盲改"})

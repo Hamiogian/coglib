@@ -344,6 +344,8 @@ def _render_query_entry(result: dict) -> str:
     if inbound:
         references = ", ".join(f"{ref['entry_ip']} ({ref['field']}{_occurrences(ref)})" for ref in inbound)
         lines.append(RENDER_TEXTS["referenced_by"].format(references=references))
+    if missing := result.get("missing_mentions"):
+        lines.extend(("", RENDER_TEXTS["missing_mentions_hint"].format(mentions=", ".join(missing))))
     if concept_lines := _concept_lines(result.get("concepts")):
         lines.extend(("", *concept_lines))
     lines.append("</coglib:beliefs>")
@@ -475,6 +477,8 @@ def _render_entry_receipt(tool_name: str, result: dict) -> str:
         bare = ", ".join(mentions)
         at_form = ", ".join(f"@{ip}" for ip in mentions)
         lines.append(RENDER_TEXTS["unlinked_mentions_hint"].format(mentions=bare, at_mentions=at_form))
+    if missing := result.get("missing_mentions"):
+        lines.append(RENDER_TEXTS["missing_mentions_hint"].format(mentions=", ".join(missing)))
     _append_rewritten_references(lines, result)
     _append_affected_references(lines, result)
     if retained := result.get("retained_fields"):
