@@ -103,6 +103,9 @@ Views, notifications and receipts.
 - `render_texts.search_empty`
 - `render_texts.relate_concepts_receipt`
 - `render_texts.unrelate_concepts_receipt`
+- `render_texts.receipt_consolidated`
+- `render_texts.unlinked_mentions_hint`
+- `render_texts.many_relations`
 - `board_texts.size_kb`
 - `board_texts.index_goal`
 - `board_texts.index_goal_empty`
@@ -170,6 +173,8 @@ Tool and JSON-RPC errors.
 - `error_contract.codes.CONCEPTS_ALREADY_RELATED`
 - `error_contract.codes.CONCEPTS_NOT_RELATED`
 - `error_contract.codes.SAME_CONCEPT`
+- `error_contract.codes.READ_BEFORE_UPDATE`
+- `error_contract.codes.READ_BEFORE_CONSOLIDATE`
 - `error_contract.invalid_argument_reasons.expected_type`
 - `error_contract.invalid_argument_reasons.unexpected_value`
 - `error_contract.invalid_argument_reasons.required_pattern`
@@ -195,6 +200,8 @@ Tool and JSON-RPC errors.
 - `error_contract.invalid_argument_reasons.from_line_out_of_range`
 - `error_contract.invalid_argument_reasons.cursor_alone`
 - `error_contract.invalid_argument_reasons.missing_with_example`
+- `error_contract.invalid_argument_reasons.consolidate_same_concept`
+- `error_contract.invalid_argument_reasons.consolidate_target_concept`
 - `error_contract.storage_error_reasons.stdin_closed`
 - `error_contract.storage_error_reasons.unsafe_runtime_directory`
 - `error_contract.storage_error_reasons.connection_interrupted`
@@ -239,6 +246,7 @@ Tool and JSON-RPC errors.
 - `epistemic_example.tool`, `epistemic_example.arguments.entry_ip` and `epistemic_example.arguments.confidence` are fixed tool, address and enum values used in the guide example.
 - `rename_library_example` is a contract reference for readers.
 - `render_texts.still_one_thing_from` is the numeric threshold for a receipt hint.
+- `render_texts.many_relations_from` is the numeric threshold for the hub-relation receipt hint.
 
 ## Strings moved from Python
 

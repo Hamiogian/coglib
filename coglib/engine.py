@@ -15,7 +15,10 @@ from .contract import (
     RECEIPT_HINTS, REQUIREMENTS, RETAINED_FIELDS_NOTICE, error, format_kb, validate_diary_thresholds, validate_tool_args,
 )
 from .store import append_audit, json_text, metadata, now, record_request, request_receipt, set_meta, transaction
-from .tokens import extract_references, rewrite_references_single_pass, validate_entry_ip, validate_non_blank_text
+from .tokens import (
+    extract_bare_mentions, extract_references, rewrite_references_single_pass, validate_entry_ip,
+    validate_non_blank_text,
+)
 
 _PROSE_FIELDS = tuple(REQUIREMENTS["reference_backpropagation"]["tokenizer"]["fields"])
 _CONTENT_FIELDS = ("belief", "confidence", "explanation", "evidence_chain")
@@ -29,7 +32,8 @@ DEFAULT_PART_BYTES = 8192
 MIN_PART_BYTES = 2048
 
 ENTRY_ACTIONS = {
-    "create_entry": "create", "update_entry": "update", "delete_entry": "delete", "ack_review": "ack_review",
+    "create_entry": "create", "update_entry": "update", "delete_entry": "delete",
+    "consolidate_entries": "consolidate", "ack_review": "ack_review",
 }
 CONCEPT_ACTIONS = {
     "create_concept": "create", "update_concept": "update", "readdress_concept": "readdress",
@@ -372,7 +376,8 @@ def _is_locked(db: sqlite3.Connection, entry_ip: str) -> bool:
     ).fetchone() is not None
 
 
-def _submitted_references(db: sqlite3.Connection, args: dict) -> dict:
+def _submitted_references(db: sqlite3.Connection, args: dict, *, forbidden_ips: set[str] | None = None) -> dict:
+    disallowed = {args["entry_ip"]} if forbidden_ips is None else forbidden_ips
     references = {}
     for field in _PROSE_FIELDS:
         if field not in args:
@@ -380,7 +385,7 @@ def _submitted_references(db: sqlite3.Connection, args: dict) -> dict:
         counts = Counter(span.target_ip for span in extract_references(args[field]))
         refs = references[field] = []
         for target_ip, occurrences in counts.items():
-            if target_ip == args["entry_ip"]:
+            if target_ip in disallowed:
                 raise error(codes.SELF_REFERENCE, entry_ip=args["entry_ip"], target_ip=target_ip, field=field)
             concept_ip, _, number = target_ip.rpartition("-")
             target = _entry_at(db, concept_ip, int(number)) if len(number) <= 9 else None
@@ -388,6 +393,23 @@ def _submitted_references(db: sqlite3.Connection, args: dict) -> dict:
                 raise error(codes.REFERENCE_NOT_FOUND, target_ip=target_ip, field=field)
             refs.append((target["object_id"], occurrences))
     return references
+
+
+def _unlinked_mentions(db: sqlite3.Connection, entry_ip: str, args: dict, linked_ips: set[str]) -> list[str]:
+    unlinked: list[str] = []
+    seen = {entry_ip, *linked_ips}
+    for field in _PROSE_FIELDS:
+        if field not in args:
+            continue
+        for span in extract_bare_mentions(args[field]):
+            target_ip = span.target_ip
+            if target_ip in seen:
+                continue
+            concept_ip, _, number = target_ip.rpartition("-")
+            if len(number) <= 9 and _entry_at(db, concept_ip, int(number)) is not None:
+                unlinked.append(target_ip)
+                seen.add(target_ip)
+    return unlinked
 
 
 def _replace_submitted_references(db: sqlite3.Connection, entry_id: str, refs_by_field: dict) -> None:
@@ -700,13 +722,15 @@ class LibraryEngine:
     def __init__(self, db_path: Path, library_id: str, *,
                  trigger_bytes: int = DEFAULT_DIARY_THRESHOLDS["trigger_bytes"],
                  buffer_bytes: int = DEFAULT_DIARY_THRESHOLDS["buffer_bytes"],
-                 fallback_bytes: int = DEFAULT_DIARY_THRESHOLDS["fallback_bytes"]):
+                 fallback_bytes: int = DEFAULT_DIARY_THRESHOLDS["fallback_bytes"],
+                 seen_entry_ids: set[str] | None = None):
         validate_diary_thresholds(trigger_bytes, buffer_bytes, fallback_bytes)
         self.db_path = Path(db_path)
         self.library_id = library_id
         self.trigger_bytes = trigger_bytes
         self.limit_bytes = trigger_bytes + buffer_bytes
         self.fallback_bytes = fallback_bytes
+        self.seen_entry_ids = seen_entry_ids
 
     def _diary_sizes(self, size: int) -> dict:
         return {"size_bytes": size, "trigger_bytes": self.trigger_bytes,
@@ -758,6 +782,8 @@ class LibraryEngine:
             boards = self._boards(db, page)
             result = {**library, **boards, **_index(db, boards["focus"], expanded_concepts)}
             parts = index_parts(result, part_bytes)
+            if cursor is None and self.seen_entry_ids is not None:
+                self.seen_entry_ids.clear()
             if cursor is None and len(parts) == 1:
                 return result
 
@@ -823,6 +849,8 @@ class LibraryEngine:
             row = _entry(db, entry_ip)
             result = _entry_detail(db, row)
             _touch_concepts(db, [row["family_object_id"]])
+            if self.seen_entry_ids is not None:
+                self.seen_entry_ids.add(row["object_id"])
             return result
 
     def search_entries(
@@ -893,11 +921,12 @@ class LibraryEngine:
         action = WRITE_ACTIONS[tool]
         if tool in BOARD_WRITES:
             receipt, audit = self._write_board(db, tool, args, actor), True
+        elif tool in ENTRY_ACTIONS:
+            receipt, audit = self._write_entry(db, {**args, "action": action})
         else:
-            apply = self._write_entry if tool in ENTRY_ACTIONS else self._manage_concept
-            receipt, audit = apply(db, {**args, "action": action})
+            receipt, audit = self._manage_concept(db, {**args, "action": action})
         if audit:
-            if tool in ("create_entry", "update_entry", "delete_entry"):
+            if tool in ("create_entry", "update_entry", "delete_entry", "consolidate_entries"):
                 db.execute(
                     """INSERT OR IGNORE INTO diary_page_changes(page, entry_ip)
                        SELECT page, ? FROM diary_pages WHERE closed_at IS NULL""", (args["entry_ip"],),
@@ -930,7 +959,8 @@ class LibraryEngine:
                             fall_back=format_kb(self.fallback_bytes))
             stamp = now()
             db.execute("UPDATE diary_pages SET closed_at = ? WHERE page = ?", (stamp, page))
-            db.execute("INSERT INTO diary_pages(page, text, opened_at) VALUES (?, ?, ?)", (page + 1, text, stamp))
+            db.execute("INSERT INTO diary_pages(page, text, opened_at) VALUES (?, ?, ?)",
+                       (page + 1, text.lstrip("\n"), stamp))
             return {}
         if tool == "write_diary":
             separator = "\n" if text and not text.endswith("\n") else ""
@@ -942,7 +972,13 @@ class LibraryEngine:
                 raise error(codes.DIARY_TEXT_NOT_FOUND)
             if text.find(old, start + 1) >= 0:
                 raise error(codes.DIARY_TEXT_AMBIGUOUS)
-            text = text[:start] + args["new_text"] + text[start + len(old):]
+            end = start + len(old)
+            if args["new_text"] == "" and not old.endswith("\n"):
+                if (start == 0 or text[start - 1] == "\n") and end < len(text) and text[end] == "\n":
+                    end += 1
+                elif start > 0 and text[start - 1] == "\n" and end == len(text):
+                    start -= 1
+            text = text[:start] + args["new_text"] + text[end:]
         size = len(text.encode("utf-8"))
         if size > self.limit_bytes and size > current_size:
             raise error(codes.DIARY_FULL, page_size=format_kb(current_size),
@@ -966,6 +1002,7 @@ class LibraryEngine:
         return self.mutate(tool, {"entry_ip": entry_ip, **fields}, actor=actor)
 
     def _write_entry(self, db: sqlite3.Connection, args: dict) -> tuple[dict, bool]:
+        seen_entry_ids = self.seen_entry_ids
         action = args["action"]
         entry_ip = args["entry_ip"]
         revision = metadata(db)["revision"]
@@ -994,10 +1031,126 @@ class LibraryEngine:
                 (entry_id, concept_id, number, *(args[field] for field in _CONTENT_FIELDS), stamp, stamp),
             )
             _replace_submitted_references(db, entry_id, references)
+            if seen_entry_ids is not None:
+                seen_entry_ids.add(entry_id)
+            ref_summary = _write_reference_summary(db, entry_id)
+            if unlinked := _unlinked_mentions(db, entry_ip, args, {ref["target_ip"] for ref in ref_summary}):
+                result["unlinked_mentions"] = unlinked
             result.update(
                 revision=_advance_content(db, [concept_id]),
                 field_lengths={field: len(args[field]) for field in _PROSE_FIELDS},
-                references=_write_reference_summary(db, entry_id), affected_references=[],
+                references=ref_summary, affected_references=[],
+                concepts=_concept_views(db, [concept_id], with_entry_count=True),
+            )
+            return result, True
+
+        if action == "consolidate":
+            concept_ip, number = validate_entry_ip(entry_ip)
+            source_ips_list = list(args["source_entry_ips"])
+            source_rows = [_entry(db, ip) for ip in source_ips_list]
+            source_concept_ip = source_rows[0]["concept_ip"]
+            if any(row["concept_ip"] != source_concept_ip for row in source_rows):
+                raise error(codes.INVALID_ARGUMENT, field="arguments.source_entry_ips",
+                            reason=INVALID_ARGUMENT_REASONS["consolidate_same_concept"])
+            if concept_ip != source_concept_ip:
+                raise error(codes.INVALID_ARGUMENT, field="arguments.entry_ip",
+                            reason=INVALID_ARGUMENT_REASONS["consolidate_target_concept"].format(
+                                concept_ip=source_concept_ip))
+            concept_id = source_rows[0]["family_object_id"]
+            source_ips = set(source_ips_list)
+            source_ids = {row["object_id"] for row in source_rows}
+            if entry_ip not in source_ips:
+                entries = _concept_entries(db, concept_id)
+                unavailable = {row["entry_ip"] for row in entries if row["object_id"] not in source_ids}
+                if entry_ip in unavailable:
+                    unavailable.update(_black_ips(db, concept_ip))
+                    next_number = next(
+                        candidate for candidate in range(1, len(unavailable) + len(source_ids) + 2)
+                        if f"{concept_ip}-{candidate}" not in unavailable
+                    )
+                    raise error(codes.ADDRESS_OCCUPIED, entry_ip=entry_ip,
+                                next_free_entry_ip=f"{concept_ip}-{next_number}")
+                if _is_locked(db, entry_ip):
+                    raise error(codes.BLACK_IP_LOCKED, entry_ip=entry_ip)
+            if seen_entry_ids is not None:
+                unread = [row["entry_ip"] for row in source_rows if row["object_id"] not in seen_entry_ids]
+                if unread:
+                    raise error(codes.READ_BEFORE_CONSOLIDATE, entry_ips=", ".join(unread))
+
+            references = _submitted_references(db, args, forbidden_ips=source_ips | {entry_ip})
+            mapping = {
+                row["object_id"]: (row["entry_ip"], entry_ip)
+                for row in source_rows if row["entry_ip"] != entry_ip
+            }
+            rewrites, notices = _plan_rewrites(db, mapping, source_ids)
+
+            marks = ",".join("?" for _ in source_ids)
+            downstream_rows = db.execute(
+                _REFERENCE_SELECT + f"""
+                WHERE r.upstream_object_id IN ({marks}) AND r.status = 'live'
+                ORDER BY downstream.entry_ip, r.field""",
+                tuple(source_ids),
+            ).fetchall()
+            migrated_by_field: dict[tuple[str, str], list] = {}
+            downstream_ids: set[str] = set()
+            for row in downstream_rows:
+                ds_id = row["downstream_object_id"]
+                if ds_id in source_ids:
+                    continue
+                downstream_ids.add(ds_id)
+                key = (ds_id, row["field"])
+                if key not in migrated_by_field:
+                    migrated_by_field[key] = [row["entry_ip"], 0]
+                migrated_by_field[key][1] += row["occurrences"]
+
+            stamp, new_entry_id = now(), uuid4().hex
+            db.execute(f"DELETE FROM entry_references WHERE upstream_object_id IN ({marks}) AND status = 'live'",
+                       tuple(source_ids))
+            db.execute(f"DELETE FROM pending_reviews WHERE upstream_object_id IN ({marks}) AND level = 'grey'",
+                       tuple(source_ids))
+            db.executemany("DELETE FROM entries WHERE object_id = ?", [(eid,) for eid in source_ids])
+            db.execute(
+                "INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (new_entry_id, concept_id, number, *(args[field] for field in _CONTENT_FIELDS), stamp, stamp),
+            )
+            _replace_submitted_references(db, new_entry_id, references)
+            for object_id, field, rewritten in rewrites:
+                db.execute(f"UPDATE entries SET {field} = ?, updated_at = ? WHERE object_id = ?",
+                           (rewritten, stamp, object_id))
+            db.executemany(
+                """INSERT INTO entry_references
+                   (downstream_object_id, field, upstream_object_id, status, occurrences)
+                   VALUES (?, ?, ?, 'live', ?)""",
+                [(ds_id, field, new_entry_id, occ) for (ds_id, field), (_, occ) in migrated_by_field.items()],
+            )
+            db.executemany(
+                """INSERT INTO pending_reviews VALUES (?, ?, 'updated', 'grey', NULL, ?)
+                   ON CONFLICT(downstream_object_id, upstream_object_id) DO UPDATE SET
+                       event = excluded.event, level = excluded.level,
+                       pinned_target_ip = excluded.pinned_target_ip, updated_at = excluded.updated_at""",
+                [(ds_id, new_entry_id, stamp) for ds_id in sorted(downstream_ids)],
+            )
+            affected = [
+                {
+                    "entry_ip": ds_ip, "target_ip": entry_ip, "field": field,
+                    "occurrences": occ, "review_level": "grey_updated",
+                }
+                for (_, field), (ds_ip, occ) in sorted(migrated_by_field.items(), key=lambda kv: (kv[1][0], kv[0][1]))
+            ]
+            if seen_entry_ids is not None:
+                seen_entry_ids.difference_update(source_ids)
+                seen_entry_ids.add(new_entry_id)
+            ref_summary = _write_reference_summary(db, new_entry_id)
+            if notices:
+                result["auto_rewritten_references"] = notices
+                result["auto_rewrite_notice"] = AUTO_REWRITE_NOTICE
+            if unlinked := _unlinked_mentions(db, entry_ip, args, {ref["target_ip"] for ref in ref_summary}):
+                result["unlinked_mentions"] = unlinked
+            result.update(
+                revision=_advance_content(db, [concept_id]),
+                consolidated_entry_ips=source_ips_list,
+                field_lengths={field: len(args[field]) for field in _PROSE_FIELDS},
+                references=ref_summary, affected_references=affected,
                 concepts=_concept_views(db, [concept_id], with_entry_count=True),
             )
             return result, True
@@ -1007,12 +1160,17 @@ class LibraryEngine:
         concept_id = entry["family_object_id"]
         if action == "delete":
             result["affected_references"] = _delete_entries(db, {entry_id})
+            if seen_entry_ids is not None:
+                seen_entry_ids.discard(entry_id)
             result["revision"] = _advance_content(db, [concept_id])
             result["concepts"] = _concept_views(db, [concept_id], with_entry_count=True)
             return result, True
         if action == "ack_review":
             _ack_review(db, entry, args.get("target_ip"))
             return result, True
+
+        if seen_entry_ids is not None and ("explanation" in args or "evidence_chain" in args) and entry_id not in seen_entry_ids:
+            raise error(codes.READ_BEFORE_UPDATE, entry_ip=entry_ip)
 
         references = _submitted_references(db, args)
         changes = {field: args[field] for field in _CONTENT_FIELDS if field in args and args[field] != entry[field]}
@@ -1033,9 +1191,12 @@ class LibraryEngine:
                 if retained:
                     result["retained_fields"] = retained
                     result["retained_fields_notice"] = _retained_notice(retained, changes)
+        ref_summary = _write_reference_summary(db, entry_id)
+        if unlinked := _unlinked_mentions(db, entry_ip, args, {ref["target_ip"] for ref in ref_summary}):
+            result["unlinked_mentions"] = unlinked
         result.update(
             field_lengths={field: len(args.get(field, entry[field])) for field in _PROSE_FIELDS},
-            references=_write_reference_summary(db, entry_id), affected_references=affected,
+            references=ref_summary, affected_references=affected,
             concepts=_concept_views(db, [concept_id], with_entry_count=True),
         )
         return result, bool(changes)

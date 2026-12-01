@@ -20,6 +20,7 @@ SPLIT_REQUIRED = {
     "create_entry": ["entry_ip", "belief", "confidence", "explanation", "evidence_chain"],
     "update_entry": ["entry_ip"],
     "delete_entry": ["entry_ip"],
+    "consolidate_entries": ["source_entry_ips", "entry_ip", "belief", "confidence", "explanation", "evidence_chain"],
     "ack_review": ["entry_ip"],
     "create_concept": ["concept_ip", "name", "understanding"],
     "update_concept": ["concept_ip"],
@@ -64,7 +65,7 @@ class ContractTests(IsolatedTestCase):
     def test_contract_has_exact_tools_classification_and_error_envelopes(self):
         self.assertEqual(contract.SERVER_NAME, "coglib")
         self.assertEqual(contract.SERVER_VERSION, CONTRACT["version"])
-        self.assertEqual(len(CONTRACT["tools"]), 28)
+        self.assertEqual(len(CONTRACT["tools"]), 29)
         self.assertEqual(set(SCHEMAS), TOOLS)
         self.assertEqual([tool["name"] for tool in contract.TOOLS], list(SCHEMAS))
         self.assertEqual(contract.STRICTLY_READONLY_TOOLS, READONLY)
@@ -78,13 +79,18 @@ class ContractTests(IsolatedTestCase):
             *SPLIT_REQUIRED, *BOARD_REQUIRED, *CONVENIENCE_REQUIRED,
         ])
         constants = {name: value for name, value in vars(errors).items() if name.isupper()}
-        self.assertEqual(len(constants), 33)
+        self.assertEqual(len(constants), 35)
         self.assertEqual(constants, {code: code for code in CONTRACT["error_contract"]["codes"]})
         self.assertEqual(contract.ERROR_CODES, CONTRACT["error_contract"]["codes"])
+        error_details = {
+            "CONCEPT_FULL": {"concept_ip": "DESTINATION"},
+            "READ_BEFORE_UPDATE": {"entry_ip": "A-1"},
+            "READ_BEFORE_CONSOLIDATE": {"entry_ips": "A-1, A-2"},
+        }
         for code, message in contract.ERROR_CODES.items():
             with self.subTest(code=code):
                 self.assertTrue(message.strip())
-                details = {"concept_ip": "DESTINATION"} if code == "CONCEPT_FULL" else {}
+                details = error_details.get(code, {})
                 payload = contract.error(code, **details).to_payload()
                 self.assertEqual(payload, {"code": code, "message": message.format(**details), "details": details})
 
@@ -247,7 +253,7 @@ class ContractTests(IsolatedTestCase):
         self.assertLess(len(description), 4096)
 
     def test_all_eighteen_examples_pass_both_argument_validators(self):
-        self.assertEqual(len(CONTRACT["example_tool_calls"]), 18)
+        self.assertEqual(len(CONTRACT["example_tool_calls"]), 19)
         self.assertEqual({example["name"] for example in CONTRACT["example_tool_calls"]},
                          TOOLS - BOARD_REQUIRED.keys() - CONVENIENCE_REQUIRED.keys()
                          - {"delete_concept", "readdress_concept", "list_reviews"})

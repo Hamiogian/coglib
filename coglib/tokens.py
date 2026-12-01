@@ -10,6 +10,7 @@ from .errors import INVALID_ARGUMENT
 _CONCEPT_IP = re.compile(r"[A-Z]+\Z")
 _ENTRY_IP = re.compile(r"([A-Z]+)-([1-9][0-9]{0,8})\Z")
 REFERENCE_PATTERN = re.compile(r"(?<![A-Za-z0-9_])@([A-Z]+-[1-9][0-9]*)(?![A-Za-z0-9_-])")
+BARE_REFERENCE_PATTERN = re.compile(r"(?<![A-Za-z0-9_@])([A-Z]+-[1-9][0-9]*)(?![A-Za-z0-9_-])")
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +43,10 @@ def validate_non_blank_text(s: str, field: str, max_len: int | None = None) -> s
 
 def extract_references(text: str) -> list[RefSpan]:
     return [RefSpan(match.start(), match.end(), match[1]) for match in REFERENCE_PATTERN.finditer(text)]
+
+
+def extract_bare_mentions(text: str) -> list[RefSpan]:
+    return [RefSpan(match.start(), match.end(), match[1]) for match in BARE_REFERENCE_PATTERN.finditer(text)]
 
 
 def rewrite_references_single_pass(

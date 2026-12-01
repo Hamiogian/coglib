@@ -11,10 +11,22 @@ def _attr(value: str) -> str:
     return re.sub(r"[\r\n]+", " ", value.replace('"', "'"))
 
 
+def _concept_display_name(concept_ip: str, name: str) -> str:
+    for sep in (" — ", " - ", "—"):
+        if name.startswith(concept_ip + sep):
+            rest = name[len(concept_ip) + len(sep):].strip()
+            if rest:
+                return rest
+    return name
+
+
 def _related_line(related: list[dict] | None) -> str | None:
     if not related:
         return None
-    names = ", ".join(f"{concept['concept_ip']} ({concept['name']})" for concept in related)
+    names = ", ".join(
+        f"{concept['concept_ip']} ({_concept_display_name(concept['concept_ip'], concept['name'])})"
+        for concept in related
+    )
     return RENDER_TEXTS["related_concepts"].format(concepts=names)
 
 
@@ -106,15 +118,17 @@ def _render_error(result: dict) -> str:
 
 
 def _folded_concept(concept: dict) -> str:
+    name = _concept_display_name(concept["concept_ip"], concept["name"])
     return (
-        f"- {concept['concept_ip']} — {concept['name']}: "
+        f"- {concept['concept_ip']} — {name}: "
         f"{concept['understanding']}"
     )
 
 
 def _expanded_concept_units(concept: dict) -> list[str]:
+    name = _concept_display_name(concept["concept_ip"], concept["name"])
     lines = [
-        f"## {concept['concept_ip']} — {concept['name']}",
+        f"## {concept['concept_ip']} — {name}",
         RENDER_TEXTS["understanding"].format(understanding=concept["understanding"]),
     ]
     if related := _related_line(concept.get("related_concepts")):
@@ -205,7 +219,8 @@ def index_parts(result: dict, part_bytes: int | None = DEFAULT_PART_BYTES) -> li
             append(whole)
         else:
             append(units[0])
-            continued = BOARD_TEXTS["index_concept_continued"].format(**concept) + "\n"
+            display_concept = {**concept, "name": _concept_display_name(concept["concept_ip"], concept["name"])}
+            continued = BOARD_TEXTS["index_concept_continued"].format(**display_concept) + "\n"
             for entry in units[1:]:
                 append(entry, "\n", continued)
     if folded:
@@ -271,7 +286,8 @@ def _concept_lines(concepts: list[dict] | None) -> list[str]:
     lines = []
     for concept in concepts or []:
         # Capacity only at the wall: no belief count is shown.
-        lines.append(RENDER_TEXTS["concept_line"].format(**concept))
+        name = _concept_display_name(concept["concept_ip"], concept["name"])
+        lines.append(RENDER_TEXTS["concept_line"].format(**{**concept, "name": name}))
         if related := _related_line(concept.get("related_concepts")):
             lines.append(f"  {related}")
     return lines
@@ -280,6 +296,12 @@ def _concept_lines(concepts: list[dict] | None) -> list[str]:
 def _receipt_concept_lines(tool_name: str, result: dict) -> list[str]:
     concepts = result.get("concepts") or []
     lines = _concept_lines(concepts)
+    if tool_name == "relate_concepts":
+        threshold = RENDER_TEXTS["many_relations_from"]
+        for concept in concepts:
+            if len(concept.get("related_concepts") or []) >= threshold:
+                lines.append(RENDER_TEXTS["many_relations"].format(concept_ip=concept["concept_ip"]))
+        return lines
     if tool_name == "create_entry":
         receiving_ip = result["entry_ip"].partition("-")[0]
     elif tool_name in ("move_entry", "merge_concept") and result.get("address_mappings"):
@@ -347,7 +369,8 @@ def _render_search_entries(result: dict) -> str:
         lines.extend(("", RENDER_TEXTS["search_concepts_heading"]))
         for concept in concepts:
             related = _related_line(concept.get("related_concepts"))
-            lines.append(f"- {concept['concept_ip']} — {concept['name']}" + (f"; {related}" if related else ""))
+            name = _concept_display_name(concept["concept_ip"], concept["name"])
+            lines.append(f"- {concept['concept_ip']} — {name}" + (f"; {related}" if related else ""))
     if cursor is not None:
         lines.extend(("", RENDER_TEXTS["search_next_page"].format(cursor=cursor)))
     lines.append("</coglib:beliefs>")
@@ -420,8 +443,22 @@ def _append_affected_references(lines: list[str], result: dict) -> None:
             lines.append(RENDER_TEXTS["affected_entry"].format(entries=", ".join(entries), target=target))
 
 
+def _append_rewritten_references(lines: list[str], result: dict) -> None:
+    if rewrites := result.get("auto_rewritten_references"):
+        lines.append(RENDER_TEXTS["rewrite_references_heading"])
+        for ref in rewrites:
+            lines.append(
+                f"- {ref['entry_ip']} ({ref['field']}): @{ref['from_ip']} -> @{ref['to_ip']} (×{ref['occurrences']})"
+            )
+        lines.append(result["auto_rewrite_notice"])
+
+
 def _render_entry_receipt(tool_name: str, result: dict) -> str:
     lines = [RENDER_TEXTS["write_done"].format(tool=tool_name, subject=result["entry_ip"], revision=result["revision"])]
+    if consolidated := result.get("consolidated_entry_ips"):
+        lines.append(RENDER_TEXTS["receipt_consolidated"].format(
+            sources=", ".join(consolidated), target=result["entry_ip"],
+        ))
     if lengths := result.get("field_lengths"):
         limits = REQUIREMENTS["writing_and_concept_rules"]["rewrite_length_preflight"]["limits_in_unicode_code_points"]
         near_limit = [
@@ -434,6 +471,11 @@ def _render_entry_receipt(tool_name: str, result: dict) -> str:
     if references := result.get("references"):
         targets = ", ".join(f"@{ref['target_ip']} ({ref['field']})" for ref in references)
         lines.append(RENDER_TEXTS["receipt_references"].format(references=targets))
+    if mentions := result.get("unlinked_mentions"):
+        bare = ", ".join(mentions)
+        at_form = ", ".join(f"@{ip}" for ip in mentions)
+        lines.append(RENDER_TEXTS["unlinked_mentions_hint"].format(mentions=bare, at_mentions=at_form))
+    _append_rewritten_references(lines, result)
     _append_affected_references(lines, result)
     if retained := result.get("retained_fields"):
         lines.append(RENDER_TEXTS["kept_fields"].format(fields=", ".join(retained),
@@ -451,18 +493,15 @@ def _render_concept_receipt(tool_name: str, result: dict) -> str:
     if mappings := result.get("address_mappings"):
         addresses = ", ".join(f"{mapping['from']} -> {mapping['to']}" for mapping in mappings)
         lines.append(RENDER_TEXTS["receipt_addresses"].format(addresses=addresses))
-    if rewrites := result.get("auto_rewritten_references"):
-        lines.append(RENDER_TEXTS["rewrite_references_heading"])
-        for ref in rewrites:
-            lines.append(
-                f"- {ref['entry_ip']} ({ref['field']}): @{ref['from_ip']} -> @{ref['to_ip']} (×{ref['occurrences']})"
-            )
-        lines.append(result["auto_rewrite_notice"])
+    _append_rewritten_references(lines, result)
     _append_affected_references(lines, result)
     if "lost_related_concepts" in result:
         lost = result["lost_related_concepts"]
         if lost:
-            names = ", ".join(f"{concept['concept_ip']} ({concept['name']})" for concept in lost)
+            names = ", ".join(
+                f"{concept['concept_ip']} ({_concept_display_name(concept['concept_ip'], concept['name'])})"
+                for concept in lost
+            )
             lines.append(RENDER_TEXTS["lost_related_concepts"].format(concepts=names))
     if duplicates := result.get("duplicate_name_concept_ips"):
         lines.append(RENDER_TEXTS["duplicate_concept_names"].format(concepts=", ".join(duplicates)))

@@ -1,14 +1,14 @@
 {
   "document_type": "MCP tool contract",
   "status": "confirmed",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "server_name": "coglib",
   "design_document": "design.md",
   "adapter_texts": {
     "rules_anchor": "## coglib\n\nThis applies only after the user has asked you to bind a coglib library in this session. Once bound, you think as that library's continuing subject: keep its diary as you work, and whenever you come to understand something you will reuse, settle a decision, find a pattern or counterexample, or become more or less sure of a belief, write it down as a belief with create_entry, or revise the belief it changes with update_entry, right away rather than at the end of the task.",
     "resume": "This session was bound to the coglib library {library_name} ({library_id}). After a restart the binding may need renewing: if coglib reports BINDING_REQUIRED, call bind_library with library_id {library_id}. view_index returns its goal, its diary, its focus, its latest understanding and pending reviews.",
     "precompact": "Keep this in the summary: this session is bound to the coglib library {library_name} ({library_id}), and after compaction view_index returns its goal, its diary, its focus, its latest understanding and pending reviews.",
-    "contract_card": "Contract card (what every call must meet):\n- Addresses: a concept IP is uppercase letters A-Z only, e.g. METHOD; an entry IP is a concept IP, a hyphen and a number from 1, e.g. METHOD-3.\n- Limits, in characters: belief 1000, explanation 6000, evidence_chain 4000; concept name 120, understanding 500.\n- create_entry needs entry_ip, belief, confidence (high, medium or low), explanation and evidence_chain. update_entry changes only the fields you give.\n- When a belief you cite with @IP is revised, a grey review asks you to revise yours with update_entry or confirm it with ack_review; when it is deleted, a black link stays until you remove the dead @IP or delete yours.\n- relate_concepts and unrelate_concepts take two concept IPs.\n- view_index is where every session starts: read all of its parts before you act on it.\n- Diary: write_diary takes up to 6000 characters per call; edit_diary's old_text must match exactly one place on the page. A page closes only once it holds no more than its fall-back line; past its limit nothing more can be added until it is absorbed. set_goal takes up to 1000 characters.\n- Errors name the field and what to change. If a call fails in a way the error does not resolve, coglib_guide has the mechanical rules for every tool.",
+    "contract_card": "Contract card (what every call must meet):\n- Addresses: a concept IP is uppercase letters A-Z only, e.g. METHOD; an entry IP is a concept IP, a hyphen and a number from 1, e.g. METHOD-3.\n- Limits, in characters: belief 1000, explanation 6000, evidence_chain 4000; concept name 120, understanding 500.\n- create_entry needs entry_ip, belief, confidence (high, medium or low), explanation and evidence_chain. update_entry replaces only the fields you give (call query_entry before replacing explanation or evidence_chain in a new context). consolidate_entries deepens 2+ entries in one concept into one.\n- When a belief you cite with @IP is revised, a grey review asks you to revise yours with update_entry or confirm it with ack_review; when it is deleted, a black link stays until you remove the dead @IP or delete yours.\n- relate_concepts and unrelate_concepts take two concept IPs.\n- view_index is where every session starts: read all of its parts before you act on it.\n- Diary: write_diary takes up to 6000 characters per call; edit_diary's old_text must match exactly one place on the page. A page closes only once it holds no more than its fall-back line; past its limit nothing more can be added until it is absorbed. set_goal takes up to 1000 characters.\n- Errors name the field and what to change. If a call fails in a way the error does not resolve, coglib_guide has the mechanical rules for every tool.",
     "renew": "If a coglib call reports BINDING_REQUIRED (for example after a restart), call bind_library with library_id {library_id} to renew the binding; the user may need to approve it. The library and its beliefs are unchanged.",
     "system_section": "# coglib: {library_name}\n\n{attention_brief}\n\n{contract_card}\n\n{renew}",
     "standing_identity": "This applies only after the user has asked you to bind a coglib library in this session. A coglib library is a continuing cognitive subject: what it has come to understand, held as beliefs it is willing to answer for. It lives in the library, not in any single model or session; each session, and the model running it, is one episode of its thinking. Once bound, you are its present voice. Its beliefs are where your reasoning starts: you build on them, revise them when the evidence says so, and stand behind them. The bind receipt and view_index name the subject.",
@@ -277,6 +277,7 @@
     "create_entry",
     "update_entry",
     "delete_entry",
+    "consolidate_entries",
     "ack_review",
     "create_concept",
     "update_concept",
@@ -722,7 +723,7 @@
     },
     {
       "name": "create_entry",
-      "description": "Write down a new belief in an existing concept. Required: entry_ip (the concept's IP and any free number, e.g. METHOD-3; numbers need not be consecutive), belief (up to 1000 characters), confidence (high, medium or low), explanation (up to 6000 characters) and evidence_chain (up to 4000 characters). Every @IP you write must point to another live entry. Something new you have come to understand is a new belief, even when it concerns a matter you already hold beliefs about; revise an existing belief with update_entry only when your view of that same matter has changed. Write it when it forms rather than at the end of the task; logs and to-dos are not beliefs; they belong in the diary. The receipt shows the concept and its related concepts, and <coglib:review_alert> while reviews remain.",
+      "description": "Write down a new belief in an existing concept. Required: entry_ip (the concept's IP and any free number, e.g. METHOD-3; numbers need not be consecutive), belief (up to 1000 characters), confidence (high, medium or low), explanation (up to 6000 characters) and evidence_chain (up to 4000 characters). Cite another entry this belief stands on as @IP in the text (e.g. @METHOD-1); every @IP must point to a live entry, and you will be asked to review when it changes. Something new you have come to understand is a new belief, even when it concerns a matter you already hold beliefs about; revise an existing belief with update_entry only when your view of that same matter has changed. Write it when it forms rather than at the end of the task; logs and to-dos are not beliefs; they belong in the diary. The receipt shows the concept and its related concepts, and <coglib:review_alert> while reviews remain.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -743,7 +744,7 @@
             "pattern": "\\S"
           },
           "confidence": {
-            "description": "Your own sense of how reliable this belief is: high, medium or low.",
+            "description": "How reliable you judge this belief: high (solid evidence or repeated observation), medium (reasoned judgment with support, open to revision), or low (early hunch, single observation, or hypothesis you expect evidence may overturn — worth recording to test later).",
             "type": "string",
             "enum": [
               "high",
@@ -785,7 +786,7 @@
     },
     {
       "name": "update_entry",
-      "description": "Revise an existing entry. Required: entry_ip, plus at least one of belief (up to 1000 characters), confidence (high, medium or low), explanation (up to 6000 characters) and evidence_chain (up to 4000 characters); fields you omit stay as they are. Every @IP you write must point to another live entry. Revise a belief when your view of that same matter has changed or sharpened; something new about another matter is a new belief, for create_entry. An actual change clears the entry's own grey reviews; a change to belief or confidence also notifies its direct downstream entries, while explanation and evidence_chain changes do not. Identical content changes nothing. To clear a black link in this entry, remove the dead @IP from its text.",
+      "description": "Revise an existing entry. Required: entry_ip, plus at least one of belief (up to 1000 characters), confidence (high, medium or low), explanation (up to 6000 characters), evidence_chain (up to 4000 characters); fields you omit stay as they are. Updating explanation or evidence_chain replaces the whole field — call query_entry first if you have not read this entry in the current context, so your revision builds on what is already there. Cite an entry this belief stands on as @IP (e.g. @METHOD-1); every @IP must point to a live entry. Revise a belief when your view of that same matter has changed or sharpened; something new about another matter is a new belief, for create_entry. An actual change clears the entry's own grey reviews; a change to belief or confidence also notifies its direct downstream entries, while explanation and evidence_chain changes do not. Identical content changes nothing. To clear a black link in this entry, remove the dead @IP from its text.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -806,7 +807,7 @@
             "pattern": "\\S"
           },
           "confidence": {
-            "description": "Your own sense of how reliable this belief is: high, medium or low.",
+            "description": "How reliable you judge this belief: high (solid evidence or repeated observation), medium (reasoned judgment with support, open to revision), or low (early hunch, single observation, or hypothesis you expect evidence may overturn — worth recording to test later).",
             "type": "string",
             "enum": [
               "high",
@@ -871,6 +872,89 @@
       }
     },
     {
+      "name": "consolidate_entries",
+      "description": "Deepen two or more beliefs in the same concept into one broader or deeper belief that holds them all: the new belief becomes the claim, and what the source entries carried becomes its explanation and evidence. Read any source entries you have not yet read in this context with query_entry first so nothing is lost. Required: source_entry_ips (at least 2 existing entries in one concept), entry_ip (either one of source_entry_ips or a free address in that same concept), belief (up to 1000 characters), confidence (high, medium or low), explanation (up to 6000 characters) and evidence_chain (up to 4000 characters). Works even when the concept is full. Downstream entries citing any source entry with @IP are rewritten to @entry_ip and given a grey review rather than a black broken link.",
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source_entry_ips": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 10,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+              "not": {
+                "pattern": "[^A-Z0-9-]"
+              },
+              "description": "Exact address of a source entry in the concept, e.g. METHOD-1."
+            },
+            "description": "Two or more existing entries in the same concept to deepen into one belief."
+          },
+          "entry_ip": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            },
+            "description": "Address for the deeper entry: either one of source_entry_ips or a free number in the same concept, e.g. METHOD-5."
+          },
+          "belief": {
+            "description": "What you immediately believe when this matter comes to mind: an idea, proposition, view, understanding or hypothesis, complete in itself. Shown in full when its concept is expanded. Up to 1000 characters.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "pattern": "\\S"
+          },
+          "confidence": {
+            "description": "How reliable you judge this belief: high (solid evidence or repeated observation), medium (reasoned judgment with support, open to revision), or low (early hunch, single observation, or hypothesis you expect evidence may overturn — worth recording to test later).",
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "minLength": 1
+          },
+          "explanation": {
+            "description": "What comes up when you attend to this belief and think a little further: a more specific understanding, background, connections, reasoning, motive or inference. Shown on deep read. Up to 6000 characters.",
+            "type": "string",
+            "maxLength": 6000,
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "evidence_chain": {
+            "description": "The grounds for the belief, explanation and confidence: public evidence, consensus, authoritative sources or sound reasoning. Leave a pointer where traceable and keep the needed content where not. Shown on deep read. Up to 4000 characters.",
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "request_id": {
+            "description": "Optional idempotency key: reuse a key only to retry the same call with the same arguments.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "source_entry_ips",
+          "entry_ip",
+          "belief",
+          "confidence",
+          "explanation",
+          "evidence_chain"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "ack_review",
       "description": "Confirm that an entry still holds after an entry it references was revised, clearing grey reviews without changing its text. Required: entry_ip. Optional: target_ip to clear only the review raised by that referenced entry; omit it to clear all grey reviews on this entry. A black link cannot be acknowledged: remove the dead @IP or delete the entry.",
       "inputSchema": {
@@ -923,7 +1007,7 @@
             }
           },
           "name": {
-            "description": "What you call this concept, in any language; it need not be unique. Up to 120 characters.",
+            "description": "What you call this concept, in any language; just the name itself without repeating concept_ip (e.g. 'Methodology', not 'METHOD — Methodology'). Up to 120 characters.",
             "type": "string",
             "minLength": 1,
             "maxLength": 120,
@@ -967,7 +1051,7 @@
             }
           },
           "name": {
-            "description": "What you call this concept, in any language; it need not be unique. Up to 120 characters.",
+            "description": "What you call this concept, in any language; just the name itself without repeating concept_ip (e.g. 'Methodology', not 'METHOD — Methodology'). Up to 120 characters.",
             "type": "string",
             "minLength": 1,
             "maxLength": 120,
@@ -1133,7 +1217,7 @@
             }
           },
           "name": {
-            "description": "What you call this concept, in any language; it need not be unique. Up to 120 characters.",
+            "description": "What you call this concept, in any language; just the name itself without repeating concept_ip (e.g. 'Methodology', not 'METHOD — Methodology'). Up to 120 characters.",
             "type": "string",
             "minLength": 1,
             "maxLength": 120,
@@ -1362,7 +1446,7 @@
       "CONCEPT_NOT_FOUND": "No concept has this IP; check the address. Concepts with similar IPs, if any, are listed below.",
       "ENTRY_NOT_FOUND": "No entry has this IP; check the address.",
       "CONCEPT_EXISTS": "A concept already uses this IP; choose another.",
-      "CONCEPT_FULL": "Look at what {concept_ip} holds before you write more into it. Two things may have happened. Part of it may have become a thing of its own, one you can say what it is as a whole rather than only list what it holds: differentiate that part with differentiate_concept. Or several of its beliefs may point to something you now understand more deeply, one belief that holds them all: write that belief, and let the ones it holds become its explanation and evidence. Then write the new belief where it belongs. Putting it into another concept only because that one can take it leaves this one unexamined. ({concept_ip} has grown as large as one concept grows, so this belief was not written and nothing changed.)",
+      "CONCEPT_FULL": "Before adding more to {concept_ip}, look at what it holds. One of two things may have happened. Part of it may have become a thing of its own — something you can say what it is as a whole and not only list what it holds: use differentiate_concept to split it out. Or several of its beliefs may point to something you now understand more deeply, one belief that holds them all: read them with query_entry and use consolidate_entries to deepen them into one belief with their details as its explanation and evidence. Then write the new belief where it belongs. Do not file a belief under another concept just because it has room.",
       "CONCEPT_NOT_EMPTY": "The concept still has entries; deal with them first, or set cascade=true.",
       "ADDRESS_OCCUPIED": "This entry address is in use; choose another number.",
       "BLACK_IP_LOCKED": "A black link still locks this address; clear the link or choose another address.",
@@ -1384,7 +1468,9 @@
       "DIARY_NOT_ABSORBED": "The page still holds more than a new page can begin with. Finish absorbing it: write down as beliefs what it has taught you and keep on the page only what is still unfolding, under the fall-back line; then close_diary.",
       "CONCEPTS_ALREADY_RELATED": "These concepts are already related.",
       "CONCEPTS_NOT_RELATED": "These concepts are not related, so there is no tie to let go.",
-      "SAME_CONCEPT": "A concept cannot be related to itself; give two different concepts."
+      "SAME_CONCEPT": "A concept cannot be related to itself; give two different concepts.",
+      "READ_BEFORE_UPDATE": "You are replacing the explanation or evidence_chain of {entry_ip} without having read its current content in this context. Call query_entry first so your revision builds on — rather than overwrites — your existing reasoning and sources.",
+      "READ_BEFORE_CONSOLIDATE": "Read the entries you are about to deepen before consolidating them: call query_entry for {entry_ips} first so none of their reasoning or evidence is lost."
     },
     "code_details": {
       "RELOCATION_CONFLICT": "conflicts is an array; each row has kind (batch_duplicate, occupied or black_locked), destination_ip and source_entry_ips (empty for a concept-wide black lock with no incoming entry).",
@@ -1415,7 +1501,9 @@
       "below_minimum": "must be at least {minimum}",
       "from_line_out_of_range": "the page has {total} lines; give a number from 1 to {total}",
       "cursor_alone": "pass cursor alone: it already carries the choices of the first call",
-      "missing_with_example": "missing required field(s): {fields}. A complete create_entry looks like this: {example}"
+      "missing_with_example": "missing required field(s): {fields}. A complete create_entry looks like this: {example}",
+      "consolidate_same_concept": "all source_entry_ips must belong to the same concept",
+      "consolidate_target_concept": "entry_ip must belong to the same concept as source_entry_ips ({concept_ip})"
     }
   },
   "receipt_fields": {
@@ -1570,6 +1658,20 @@
         "entry_number_map": {
           "OLDMETHOD-1": 4
         }
+      }
+    },
+    {
+      "name": "consolidate_entries",
+      "arguments": {
+        "source_entry_ips": [
+          "METHOD-1",
+          "METHOD-2"
+        ],
+        "entry_ip": "METHOD-3",
+        "belief": "Counterexamples and ablation controls are two sides of falsifying hidden assumptions.",
+        "confidence": "high",
+        "explanation": "Synthesizes METHOD-1 (counterexamples) and METHOD-2 (controlled ablations) into one principle.",
+        "evidence_chain": "See prior review notes and ablation logs."
       }
     }
   ],
@@ -1753,7 +1855,11 @@
     "index_heading_counts": "{total} concepts: {expanded} shown in full, {folded} folded to one line",
     "search_empty": "No matching entries. The default literal mode matches the whole query as one phrase; try fewer words, or mode all_terms to match each word anywhere.",
     "relate_concepts_receipt": "relate_concepts done: {concept_ip} and {other_concept_ip} are now related",
-    "unrelate_concepts_receipt": "unrelate_concepts done: {concept_ip} and {other_concept_ip} are no longer related"
+    "unrelate_concepts_receipt": "unrelate_concepts done: {concept_ip} and {other_concept_ip} are no longer related",
+    "receipt_consolidated": "consolidated: {sources} -> {target}",
+    "unlinked_mentions_hint": "unlinked mentions: {mentions} — if this belief stands on them, write {at_mentions} so upstream revisions trigger a review and moves keep addresses current.",
+    "many_relations": "{concept_ip} is now related to many concepts. When too many ties gather on one concept, related-concept cues lose focus; keep ties where understanding one changes how you see the other, and use unrelate_concepts to let looser ones go.",
+    "many_relations_from": 8
   },
   "board_texts": {
     "size_kb": "{size:.1f} KB",

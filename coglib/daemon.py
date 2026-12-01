@@ -375,6 +375,7 @@ class WorkspaceDaemon:
         self.started_at = store.now()
         self.online_sessions: set[str] = set()
         self.session_last_bound_library: dict[str, str] = {}
+        self._session_seen_entries: dict[tuple[str, str], set[str]] = {}
         self._session_sockets: dict[str, socket.socket] = {}
         self._binding_lock = Lock()
         self._gates = WeakValueDictionary()
@@ -399,6 +400,8 @@ class WorkspaceDaemon:
             self.online_sessions.discard(session_id)
             self._session_sockets.pop(session_id, None)
             self.session_last_bound_library.pop(session_id, None)
+            for key in [k for k in self._session_seen_entries if k[0] == session_id]:
+                self._session_seen_entries.pop(key, None)
             self.registry.expire_requests_for_session(session_id)
 
     def _is_live(self, session_id: str) -> bool:
@@ -416,8 +419,9 @@ class WorkspaceDaemon:
                 gate = self._gates[library_id] = Lock()
             return gate
 
-    def _engine(self, library_id: str) -> LibraryEngine:
-        return LibraryEngine(self.registry.library_path(library_id), library_id, **self.diary_thresholds)
+    def _engine(self, library_id: str, *, seen_entry_ids: set[str] | None = None) -> LibraryEngine:
+        return LibraryEngine(self.registry.library_path(library_id), library_id,
+                             seen_entry_ids=seen_entry_ids, **self.diary_thresholds)
 
     def _check_running(self) -> None:
         if self.stopping.is_set():
@@ -472,11 +476,14 @@ class WorkspaceDaemon:
             # Ownership changes also require this gate, so the check holds through commit.
             if name == "rename_library":
                 return self.registry.rename_library(library_id, **args, actor=session_id)
+            with self._binding_lock:
+                seen = self._session_seen_entries.setdefault((session_id, library_id), set())
+            engine = self._engine(library_id, seen_entry_ids=seen)
             if name in WRITE_ACTIONS:
-                return self._engine(library_id).mutate(name, args, actor=session_id)
+                return engine.mutate(name, args, actor=session_id)
             if name == "view_index":
-                return self._engine(library_id).view_index(**args, part_bytes=part_bytes)
-            return getattr(self._engine(library_id), name)(**args)
+                return engine.view_index(**args, part_bytes=part_bytes)
+            return getattr(engine, name)(**args)
 
     def _decide(self, request_id: str, approve: bool) -> dict:
         request = self.registry.get_request(request_id)

@@ -416,7 +416,7 @@
     },
     {
       "name": "create_entry",
-      "description": "在一个已有的概念中写下一条新信念。必填：entry_ip（概念的 IP 加一个未占用的编号，例如 METHOD-3；编号不必连续）、belief（最多 1000 字符）、confidence（high、medium 或 low）、explanation（最多 6000 字符）和 evidence_chain（最多 4000 字符）。你写下的每个 @IP 都必须指向另一个存活的条目。你新理解到的东西就是一条新信念，即使它涉及的事你已经持有别的信念；只有当你对同一件事的看法改变时，才用 update_entry 修订已有的信念。信念形成时就写下，而不是等到任务结束；日志与待办不是信念，它们属于日记。回执会显示该概念及其相关概念，复核未清时附 <coglib:review_alert>。",
+      "description": "在一个已有的概念中写下一条新信念。必填：entry_ip（概念的 IP 加一个未占用的编号，例如 METHOD-3；编号不必连续）、belief（最多 1000 字符）、confidence（high、medium 或 low）、explanation（最多 6000 字符）和 evidence_chain（最多 4000 字符）。若这条信念立足于另一条，在正文中用 @IP（例如 @METHOD-1）引用它；每个 @IP 都必须指向另一个存活的条目，上游变化时会提醒你复核。你新理解到的东西就是一条新信念，即使它涉及的事你已经持有别的信念；只有当你对同一件事的看法改变时，才用 update_entry 修订已有的信念。信念形成时就写下，而不是等到任务结束；日志与待办不是信念，它们属于日记。回执会显示该概念及其相关概念，复核未清时附 <coglib:review_alert>。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -437,7 +437,7 @@
             "pattern": "\\S"
           },
           "confidence": {
-            "description": "你自己觉得这条信念有多可靠：high、medium 或 low。",
+            "description": "你自己觉得这条信念有多可靠：high（扎实证据或反复验证）、medium（有依据的判断，仍可修订）或 low（初步直觉、单次观察或待证假说——记下来正是为了以后检验，随时准备被新证据推翻）。",
             "type": "string",
             "enum": [
               "high",
@@ -479,7 +479,7 @@
     },
     {
       "name": "update_entry",
-      "description": "修订一个已有的条目。必填：entry_ip，再加上 belief（最多 1000 字符）、confidence（high、medium 或 low）、explanation（最多 6000 字符）、evidence_chain（最多 4000 字符）中至少一项；省略的字段保持原样。你写下的每个 @IP 都必须指向另一个存活的条目。当你对同一件事的看法改变或变得更清晰时修订信念；关于另一件事的新东西是一条新信念，用 create_entry。实际的修改会清除该条目自身的灰色复核；修改 belief 或 confidence 还会通知直接依赖它的下游条目，修改 explanation 与 evidence_chain 则不会。内容相同则什么都不改变。要清除该条目中的黑色断链，从它的文字里删去那个失效的 @IP。",
+      "description": "修订一个已有的条目。必填：entry_ip，再加上 belief（最多 1000 字符）、confidence（high、medium 或 low）、explanation（最多 6000 字符）、evidence_chain（最多 4000 字符）中至少一项；省略的字段保持原样。修改 explanation 或 evidence_chain 会整段替换该字段——若当前上下文还没读过这条条目，请先调用 query_entry，在已有推理和出处的基础上修订。若这条信念立足于另一条，在正文中用 @IP（例如 @METHOD-1）引用它；每个 @IP 都必须指向另一个存活的条目。当你对同一件事的看法改变或变得更清晰时修订信念；关于另一件事的新东西是一条新信念，用 create_entry。实际的修改会清除该条目自身的灰色复核；修改 belief 或 confidence 还会通知直接依赖它的下游条目，修改 explanation 与 evidence_chain 则不会。内容相同则什么都不改变。要清除该条目中的黑色断链，从它的文字里删去那个失效的 @IP。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -500,7 +500,7 @@
             "pattern": "\\S"
           },
           "confidence": {
-            "description": "你自己觉得这条信念有多可靠：high、medium 或 low。",
+            "description": "你自己觉得这条信念有多可靠：high（扎实证据或反复验证）、medium（有依据的判断，仍可修订）或 low（初步直觉、单次观察或待证假说——记下来正是为了以后检验，随时准备被新证据推翻）。",
             "type": "string",
             "enum": [
               "high",
@@ -565,6 +565,89 @@
       }
     },
     {
+      "name": "consolidate_entries",
+      "description": "把同一个概念里的两条或多条信念深化合并成一条更深、更概括、足以包含它们的信念：新信念成为信条，原条目承载的细节与依据成为它的解说与证据链。合并前请先用 query_entry 读过当前上下文里尚未读过的源条目，以免丢失细节。必填：source_entry_ips（同一概念下至少 2 条已有条目）、entry_ip（可复用其中一条源地址，或取同一概念下一个未占用的编号）、belief（最多 1000 字符）、confidence（high、medium 或 low）、explanation（最多 6000 字符）和 evidence_chain（最多 4000 字符）。概念已满时同样可用。下游用 @IP 引用任何源条目的地方都会自动改写为 @entry_ip 并收到灰色复核，而不是黑色断链。",
+      "annotations": {
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source_entry_ips": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 10,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+              "not": {
+                "pattern": "[^A-Z0-9-]"
+              },
+              "description": "该概念内一条源条目的精确地址，例如 METHOD-1。"
+            },
+            "description": "同一概念下要深化合并的两条或多条已有条目。"
+          },
+          "entry_ip": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Z]+-[1-9][0-9]{0,8}$",
+            "not": {
+              "pattern": "[^A-Z0-9-]"
+            },
+            "description": "新深化条目的地址：可以复用 source_entry_ips 之一，或用同一概念下一个未占用的编号，例如 METHOD-5。"
+          },
+          "belief": {
+            "description": "想到这件事时你立刻相信的东西：一个想法、命题、看法、理解或假说，本身完整。概念展开时完整显示。最多 1000 字符。",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "pattern": "\\S"
+          },
+          "confidence": {
+            "description": "你自己觉得这条信念有多可靠：high（扎实证据或反复验证）、medium（有依据的判断，仍可修订）或 low（初步直觉、单次观察或待证假说——记下来正是为了以后检验，随时准备被新证据推翻）。",
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "minLength": 1
+          },
+          "explanation": {
+            "description": "当你关注这条信念、再往下想一点时浮现的东西：更具体的理解、背景、联系、推理、动机或推论。深读时显示。最多 6000 字符。",
+            "type": "string",
+            "maxLength": 6000,
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "evidence_chain": {
+            "description": "这条信念、解说与置信度的依据：公开的证据、共识、权威来源或可靠的推理。可追溯的留下指针，不可追溯的保留必要的内容。深读时显示。最多 4000 字符。",
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "request_id": {
+            "description": "可选的幂等键：只有在用相同参数重试同一次调用时，才复用同一个键。",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "source_entry_ips",
+          "entry_ip",
+          "belief",
+          "confidence",
+          "explanation",
+          "evidence_chain"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "ack_review",
       "description": "在一个条目所引用的条目被修订之后，确认这个条目依然成立，清除灰色复核而不改动它的文字。必填：entry_ip。可选：target_ip，只清除由那一个被引用条目引起的复核；省略则清除这个条目上的全部灰色复核。黑色断链不能确认了之：删去失效的 @IP，或删除这个条目。",
       "inputSchema": {
@@ -617,7 +700,7 @@
             }
           },
           "name": {
-            "description": "你怎么称呼这个概念，任何语言均可；不必唯一。最多 120 字符。",
+            "description": "你怎么称呼这个概念，任何语言均可；只写名称本身，不要重复带上 concept_ip（例如对 METHOD 写「方法论」，不要写「METHOD — 方法论」）。不必唯一，最多 120 字符。",
             "type": "string",
             "minLength": 1,
             "maxLength": 120,
@@ -661,7 +744,7 @@
             }
           },
           "name": {
-            "description": "你怎么称呼这个概念，任何语言均可；不必唯一。最多 120 字符。",
+            "description": "你怎么称呼这个概念，任何语言均可；只写名称本身，不要重复带上 concept_ip（例如对 METHOD 写「方法论」，不要写「METHOD — 方法论」）。不必唯一，最多 120 字符。",
             "type": "string",
             "minLength": 1,
             "maxLength": 120,
@@ -827,7 +910,7 @@
             }
           },
           "name": {
-            "description": "你怎么称呼这个概念，任何语言均可；不必唯一。最多 120 字符。",
+            "description": "你怎么称呼这个概念，任何语言均可；只写名称本身，不要重复带上 concept_ip（例如对 METHOD 写「方法论」，不要写「METHOD — 方法论」）。不必唯一，最多 120 字符。",
             "type": "string",
             "minLength": 1,
             "maxLength": 120,
@@ -1032,7 +1115,7 @@
   "adapter_texts": {
     "rules_anchor": "## coglib\n\nThis applies only after the user has asked you to bind a coglib library in this session. Once bound, you think as that library's continuing subject: keep its diary as you work, and whenever you come to understand something you will reuse, settle a decision, find a pattern or counterexample, or become more or less sure of a belief, write it down as a belief with create_entry, or revise the belief it changes with update_entry, right away rather than at the end of the task.",
     "precompact": "Keep this in the summary: this session is bound to the coglib library {library_name} ({library_id}), and after compaction view_index returns its goal, its diary, its focus, its latest understanding and pending reviews.",
-    "contract_card": "契约卡（每次调用都必须满足的）：\n- 地址：概念 IP 只能是大写字母 A-Z，例如 METHOD；条目 IP 是概念 IP、一个连字符和一个从 1 起的编号，例如 METHOD-3。\n- 上限（字符数）：belief 1000，explanation 6000，evidence_chain 4000；概念 name 120，understanding 500。\n- create_entry 需要 entry_ip、belief、confidence（high、medium 或 low）、explanation 和 evidence_chain。update_entry 只改动你给出的字段。\n- 你用 @IP 引用的信念被修订时，灰色复核会请你用 update_entry 修订你的信念，或用 ack_review 确认它；被删除时，黑色断链会一直留着，直到你删去失效的 @IP 或删除你的条目。\n- relate_concepts 与 unrelate_concepts 接受两个概念 IP。\n- view_index 是每个会话的起点：读完它的所有段落再据此行动。\n- 日记：write_diary 每次最多 6000 字符；edit_diary 的 old_text 必须恰好匹配页上的一处。一页只有在不超过回落线时才能合上；超过上限后，在吸收之前不能再添加任何内容。set_goal 最多 1000 字符。\n- 报错会指出字段以及要改什么。如果某次调用失败而报错没能解决问题，coglib_guide 有每个工具的机械规则。",
+    "contract_card": "契约卡（每次调用都必须满足的）：\n- 地址：概念 IP 只能是大写字母 A-Z，例如 METHOD；条目 IP 是概念 IP、一个连字符和一个从 1 起的编号，例如 METHOD-3。\n- 上限（字符数）：belief 1000，explanation 6000，evidence_chain 4000；概念 name 120，understanding 500。\n- create_entry 需要 entry_ip、belief、confidence（high、medium 或 low）、explanation 和 evidence_chain。update_entry 整段替换你给出的字段（新上下文里改 explanation 或 evidence_chain 前请先 query_entry）。consolidate_entries 可把同一概念下的两条及以上条目深化合并成一条。\n- 你用 @IP 引用的信念被修订时，灰色复核会请你用 update_entry 修订你的信念，或用 ack_review 确认它；被删除时，黑色断链会一直留着，直到你删去失效的 @IP 或删除你的条目。\n- relate_concepts 与 unrelate_concepts 接受两个概念 IP。\n- view_index 是每个会话的起点：读完它的所有段落再据此行动。\n- 日记：write_diary 每次最多 6000 字符；edit_diary 的 old_text 必须恰好匹配页上的一处。一页只有在不超过回落线时才能合上；超过上限后，在吸收之前不能再添加任何内容。set_goal 最多 1000 字符。\n- 报错会指出字段以及要改什么。如果某次调用失败而报错没能解决问题，coglib_guide 有每个工具的机械规则。",
     "renew": "If a coglib call reports BINDING_REQUIRED (for example after a restart), call bind_library with library_id {library_id} to renew the binding; the user may need to approve it. The library and its beliefs are unchanged.",
     "system_section": "# coglib: {library_name}\n\n{attention_brief}\n\n{contract_card}\n\n{renew}",
     "standing_identity": "This applies only after the user has asked you to bind a coglib library in this session. A coglib library is a continuing cognitive subject: what it has come to understand, held as beliefs it is willing to answer for. It lives in the library, not in any single model or session; each session, and the model running it, is one episode of its thinking. Once bound, you are its present voice. Its beliefs are where your reasoning starts: you build on them, revise them when the evidence says so, and stand behind them. The bind receipt and view_index name the subject.",
@@ -1100,7 +1183,10 @@
     "index_heading_counts": "{total} 个概念：{expanded} 个完整展开，{folded} 个折叠为一行",
     "search_empty": "没有匹配的条目。默认的 literal 模式把整个查询当作一个短语来匹配；试试少几个词，或者用 all_terms 模式让每个词各自在任意位置匹配。",
     "relate_concepts_receipt": "relate_concepts 完成：{concept_ip} 与 {other_concept_ip} 现在相关",
-    "unrelate_concepts_receipt": "unrelate_concepts 完成：{concept_ip} 与 {other_concept_ip} 不再相关"
+    "unrelate_concepts_receipt": "unrelate_concepts 完成：{concept_ip} 与 {other_concept_ip} 不再相关",
+    "receipt_consolidated": "已深化合并：{sources} -> {target}",
+    "unlinked_mentions_hint": "未建立依赖的提及：{mentions}——如果这条信念立足于它们，请写成 {at_mentions}，上游修订时会提醒你复核，分化搬迁也会自动保持地址有效。",
+    "many_relations": "{concept_ip} 已经关联了许多概念。关联太密会让相关提示失去指向性；只保留理解一个会改变你看另一个的联系，松散的可以用 unrelate_concepts 放开。"
   },
   "board_texts": {
     "size_kb": "{size:.1f} KB",
@@ -1155,7 +1241,7 @@
       "CONCEPT_NOT_FOUND": "没有概念使用这个 IP；检查地址。如果有 IP 相近的概念，会列在下面。",
       "ENTRY_NOT_FOUND": "没有条目使用这个 IP；检查地址。",
       "CONCEPT_EXISTS": "已经有概念使用这个 IP；换一个。",
-      "CONCEPT_FULL": "在往 {concept_ip} 里写更多之前，先看看它装着什么。可能发生了两件事之一。它的一部分可能已经成为独立的东西——你能说出它整体上是什么，而不只是列出它装了什么：用 differentiate_concept 把那部分分化出来。或者它的几条信念可能指向某个你现在理解得更深的东西，一条能包含它们全部的信念：写下那条信念，让被它包含的那些成为它的解说与证据。然后把新的信念写到它该在的地方。只因为另一个概念放得下就把它放过去，会让这一个概念得不到审视。（{concept_ip} 已经长到一个概念能长到的大小，所以这条信念没有写入，什么都没有改变。）",
+      "CONCEPT_FULL": "在往 {concept_ip} 里写更多之前，先看看它装着什么。可能发生了两件事之一。它的一部分可能已经成为独立的东西——你能说出它整体上是什么，而不只是列出它装了什么：用 differentiate_concept 把那部分分化出来。或者它的几条信念可能指向某个你现在理解得更深的东西，一条能包含它们全部的信念：先用 query_entry 读一遍，再用 consolidate_entries 把它们深化合并成一条信念，让被包含的那些成为它的解说与证据。然后把新的信念写到它该在的地方。不要只因为另一个概念放得下，就把信念塞进去。",
       "CONCEPT_NOT_EMPTY": "这个概念还有条目；先处理它们，或者设 cascade=true。",
       "ADDRESS_OCCUPIED": "这个条目地址已被占用；换一个编号。",
       "BLACK_IP_LOCKED": "一条黑色断链仍锁着这个地址；清除那条断链，或换一个地址。",
@@ -1177,7 +1263,9 @@
       "DIARY_NOT_ABSORBED": "这一页留下的内容仍多于一张新页能承接的。把吸收做完：把它教给你的东西写成信念，页上只保留仍在展开的东西，低于回落线；然后 close_diary。",
       "CONCEPTS_ALREADY_RELATED": "这两个概念已经相关。",
       "CONCEPTS_NOT_RELATED": "这两个概念并不相关，没有可以放开的联系。",
-      "SAME_CONCEPT": "一个概念不能与自己相关；给出两个不同的概念。"
+      "SAME_CONCEPT": "一个概念不能与自己相关；给出两个不同的概念。",
+      "READ_BEFORE_UPDATE": "你正准备替换 {entry_ip} 的解说或证据链，但在这个上下文里还没有读过它现在的内容。请先调用 query_entry 读取它，在已有推理和出处的基础上修订，而不是盲目覆盖。",
+      "READ_BEFORE_CONSOLIDATE": "深化合并前请先读过要合并的源条目：先对 {entry_ips} 调用 query_entry，以免在提炼中丢失已有的推理与证据。"
     },
     "invalid_argument_reasons": {
       "expected_type": "应为 {expected}",
@@ -1204,7 +1292,9 @@
       "below_minimum": "至少是 {minimum}",
       "from_line_out_of_range": "这一页有 {total} 行；给出 1 到 {total} 之间的数",
       "cursor_alone": "单独传入 cursor：它已经带着第一次调用时的选择",
-      "missing_with_example": "缺少必填字段：{fields}。一个完整的 create_entry 是这样的：{example}"
+      "missing_with_example": "缺少必填字段：{fields}。一个完整的 create_entry 是这样的：{example}",
+      "consolidate_same_concept": "source_entry_ips 里的条目必须全部属于同一个概念",
+      "consolidate_target_concept": "entry_ip 必须与 source_entry_ips 属于同一个概念（{concept_ip}）"
     },
     "storage_error_reasons": {
       "stdin_closed": "MCP stdin 已关闭",
