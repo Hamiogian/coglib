@@ -766,26 +766,28 @@ class LibraryEngine:
             "focus": _focus(db),
         }
 
-    def view_index(self, expanded_concepts: list[str] | None = None, cursor: str | None = None, *,
-                   part_bytes: int = DEFAULT_PART_BYTES) -> dict:
+    def view_index(self, expanded_concepts: list[str] | None = None, cursor: str | None = None,
+                   part: int | None = None, *, part_bytes: int = DEFAULT_PART_BYTES) -> dict:
         from .render import index_parts
 
         args = {} if expanded_concepts is None else {"expanded_concepts": expanded_concepts}
         if cursor is not None:
             args["cursor"] = cursor
+        explicit_part = part is not None
+        if explicit_part:
+            args["part"] = part
         validate_tool_args("view_index", args)
         if type(part_bytes) is not int or part_bytes < MIN_PART_BYTES:
             raise error(codes.INVALID_ARGUMENT, field="part_bytes",
                         reason=INVALID_ARGUMENT_REASONS["below_minimum"].format(minimum=MIN_PART_BYTES))
-        with transaction(self.db_path, write=True) as db:
+        with transaction(self.db_path, write=not explicit_part) as db:
             identity = metadata(db)
             page = _current_page(db)
             library = {"library_id": identity["library_id"], "library_name": identity["library_name"]}
             generation = identity["content_generation"]
             page_binding = ["view_index", page["page"], identity["diary_revision"]]
-            part = 1
             if cursor is not None:
-                saved, part = _unpack_cursor(db, cursor)
+                saved, cursor_part = _unpack_cursor(db, cursor)
                 saved_library, choices, saved_generation = saved
                 if choices[:1] != ["view_index"]:
                     raise error(codes.STALE_CURSOR)
@@ -803,10 +805,12 @@ class LibraryEngine:
             boards = self._boards(db, page)
             result = {**library, **boards, **_index(db, boards["focus"], expanded_concepts)}
             parts = index_parts(result, part_bytes)
-            if cursor is None and self.seen_entry_ids is not None:
-                self.seen_entry_ids.clear()
-            if cursor is None and len(parts) == 1:
-                return result
+            if cursor is None:
+                target_part = 1
+                if self.seen_entry_ids is not None:
+                    self.seen_entry_ids.clear()
+                if len(parts) == 1:
+                    return result
 
             expanded = [concept["concept_ip"] for concept in result["concepts"] if "entries" in concept]
             # Bind the effective expansion and rendered boundaries, even when resuming a default selection.
@@ -814,11 +818,21 @@ class LibraryEngine:
             for body in parts:
                 digest.update(hashlib.sha256(body.encode("utf-8")).digest())
             view_digest = digest.hexdigest()
-            if cursor is not None and (view_digest != saved_digest or not 2 <= part <= len(parts)):
-                raise error(codes.STALE_CURSOR)
+            if cursor is not None:
+                if view_digest != saved_digest or not 2 <= cursor_part <= len(parts):
+                    raise error(codes.STALE_CURSOR)
+                if explicit_part:
+                    if part > len(parts):
+                        raise error(codes.INVALID_ARGUMENT, field="arguments.part",
+                                    reason=INVALID_ARGUMENT_REASONS["part_out_of_range"].format(total=len(parts)))
+                    target_part = part
+                else:
+                    target_part = cursor_part
             binding = [identity["library_id"], [*page_binding, expanded_concepts, view_digest], generation]
-            return {**library, "body": parts[part - 1], "part": part, "total_parts": len(parts),
-                    "cursor": _encode_cursor(db, "view_index", binding, part + 1) if part < len(parts) else None}
+            next_cursor = (None if explicit_part or target_part >= len(parts)
+                           else _encode_cursor(db, "view_index", binding, target_part + 1))
+            return {**library, "body": parts[target_part - 1], "part": target_part, "total_parts": len(parts),
+                    "cursor": next_cursor}
 
     def read_diary(self, from_line: int = 1) -> dict:
         validate_tool_args("read_diary", {"from_line": from_line})

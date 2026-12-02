@@ -244,7 +244,9 @@ def _render_view_index(result: dict) -> str:
         f"{body}\n</coglib:beliefs>"
     )
     if result.get("cursor"):
-        text += "\n" + BOARD_TEXTS["index_part_more"].format(next_part=result["part"] + 1, **result)
+        next_part = result["part"] + 1
+        key = "index_parts_more" if next_part < result["total_parts"] else "index_part_more"
+        text += "\n" + BOARD_TEXTS[key].format(next_part=next_part, **result)
     return text
 
 

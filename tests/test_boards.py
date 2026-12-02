@@ -1,5 +1,6 @@
 """The v2.2 boards through the engine, renderer and bound tool dispatch."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 from io import StringIO
@@ -334,7 +335,8 @@ class BoardTests(EngineTestCase):
                 if number < total:
                     cursor = result["cursor"]
                     self.assertIsInstance(cursor, str)
-                    expected += "\n" + TEXTS["index_part_more"].format(
+                    key = "index_parts_more" if number + 1 < total else "index_part_more"
+                    expected += "\n" + TEXTS[key].format(
                         next_part=number + 1, total_parts=total, cursor=cursor,
                     )
                     arguments = {"cursor": cursor}
@@ -422,6 +424,96 @@ class BoardTests(EngineTestCase):
             "\n".join(("## Folded concepts (read with query_concept or search_entries)", *folded[:4])),
             folded[4],
         ], expanded_concepts=[])
+
+    def test_index_explicit_parts_read_one_snapshot_in_parallel_without_writes(self):
+        part_bytes = 2048
+        self.concept("A")
+        self.create("A-1")
+        self.write("\n".join(char * 1500 for char in "甲乙丙"))
+        self.engine.seen_entry_ids = {"seen"}
+        first = self.engine.view_index(["A"], part_bytes=part_bytes)
+        self.assertEqual(self.engine.seen_entry_ids, set())
+        self.engine.seen_entry_ids.add("seen")
+        total, cursor = first["total_parts"], first["cursor"]
+        self.assertGreaterEqual(total, 4)
+        self.assertIsInstance(cursor, str)
+        before = self.persisted_state()
+        cursors = db_rows(self.path, "SELECT * FROM cursors")
+        self.assertEqual(len(cursors), 1)
+
+        def read(part):
+            return self.engine.view_index(cursor=cursor, part=part, part_bytes=part_bytes)
+
+        requested = [*range(total, 0, -1), 2, 1]
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            explicit = list(workers.map(read, requested))
+        self.assertEqual(db_rows(self.path, "SELECT * FROM cursors"), cursors)
+        self.assertEqual(self.persisted_state(), before)
+        self.assertEqual(self.engine.seen_entry_ids, {"seen"})
+
+        sequential = [first]
+        while next_cursor := sequential[-1]["cursor"]:
+            sequential.append(self.engine.view_index(cursor=next_cursor, part_bytes=part_bytes))
+        self.assertEqual(len(sequential), total)
+        for number, page in zip(requested, explicit):
+            with self.subTest(part=number):
+                expected = sequential[number - 1]
+                self.assertEqual(page, {**expected, "cursor": None})
+                self.assertEqual(page["body"].encode("utf-8"), expected["body"].encode("utf-8"))
+                text = render.render_tool_result("view_index", page)
+                sequential_text = render.render_tool_result("view_index", expected)
+                self.assertEqual(text, sequential_text.split("\n</coglib:beliefs>", 1)[0] + "\n</coglib:beliefs>")
+        self.assertEqual(self.engine.view_index(cursor=sequential[1]["cursor"], part=1, part_bytes=part_bytes),
+                         {**first, "cursor": None})
+
+    def test_index_explicit_part_argument_validation(self):
+        read = self.engine.view_index
+        for arguments in ({"part": 2}, {"part": 2, "expanded_concepts": []}):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.assert_error("INVALID_ARGUMENT", read, **arguments),
+                                 {"field": "arguments.part", "reason": REASONS["part_requires_cursor"]})
+        for arguments in ({"cursor": "0123456789", "expanded_concepts": []},
+                          {"cursor": "0123456789", "expanded_concepts": [], "part": 2}):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.assert_error("INVALID_ARGUMENT", read, **arguments),
+                                 {"field": "arguments.cursor", "reason": REASONS["cursor_alone"]})
+        for part in (0, -1, "2", True):
+            reason = (REASONS["below_minimum"].format(minimum=1) if type(part) is int
+                      else REASONS["expected_type"].format(expected="integer"))
+            with self.subTest(part=part):
+                self.assertEqual(self.assert_error("INVALID_ARGUMENT", read, cursor="0123456789", part=part),
+                                 {"field": "arguments.part", "reason": reason})
+        self.assertEqual(self.assert_error("INVALID_ARGUMENT", read, part=0),
+                         {"field": "arguments.part", "reason": REASONS["below_minimum"].format(minimum=1)})
+        for cursor in ("", " \t"):
+            self.assert_error("INVALID_CURSOR", read, cursor=cursor, part=2)
+
+    def test_index_explicit_part_checks_snapshot_before_bounds(self):
+        part_bytes = 2048
+        self.concept("A")
+        self.create("A-1")
+        self.create("A-2")
+        self.write("\n".join(char * 1600 for char in "abc"))
+        read = self.engine.view_index
+        first = read(part_bytes=part_bytes)
+        total, cursor = first["total_parts"], first["cursor"]
+        self.assertEqual(self.assert_error("INVALID_ARGUMENT", read, cursor=cursor, part=total + 1,
+                                           part_bytes=part_bytes),
+                         {"field": "arguments.part", "reason": REASONS["part_out_of_range"].format(total=total)})
+        self.assert_error("STALE_CURSOR", read, cursor=cursor, part=2, part_bytes=4096)
+        search_cursor = self.engine.search_entries("original belief", limit=1)["cursor"]
+        self.assertIsInstance(search_cursor, str)
+        self.assert_error("STALE_CURSOR", read, cursor=search_cursor, part=2, part_bytes=part_bytes)
+        for board, change in (
+            ("diary", lambda: self.write("more")),
+            ("focus", lambda: self.set_focus(["A"])),
+            ("content", lambda: self.engine.write_entry("update", "A-1", explanation="updated")),
+        ):
+            with self.subTest(change=board):
+                first = read(part_bytes=part_bytes)
+                change()
+                self.assert_error("STALE_CURSOR", read, cursor=first["cursor"], part=first["total_parts"] + 1,
+                                  part_bytes=part_bytes)
 
     def test_index_cursor_validation_replay_and_staleness(self):
         self.engine = LibraryEngine(self.path, "L-ACCEPTANCE", trigger_bytes=16000, fallback_bytes=12000)
@@ -537,6 +629,14 @@ class BoardDispatchTests(IsolatedTestCase):
 
     def start_service(self):
         return daemon.WorkspaceDaemon(self.registry, self.temp / "run" / "unused.sock", Event())
+
+    def test_view_index_dispatch_accepts_explicit_part(self):
+        call = self.service.tool
+        call("owner", "write_diary", {"text": "x" * 2200})
+        first = call("owner", "view_index", {}, part_bytes=2048)
+        reread = call("owner", "view_index", {"cursor": first["cursor"], "part": 1}, part_bytes=2048)
+        self.assertIsInstance(first["cursor"], str)
+        self.assertEqual(reread, {**first, "cursor": None})
 
     def test_all_board_tools_require_a_current_binding_including_retries(self):
         calls = [("read_diary", {}), ("write_diary", {"text": "hello", "request_id": "append"}),

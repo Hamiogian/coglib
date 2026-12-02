@@ -135,6 +135,25 @@ class LocaleTests(IsolatedTestCase):
                                  changed_description if locale == "zh" else self.english["tools"][0]["description"])
                 self.assertEqual(response["result"]["tools"][2]["inputSchema"]["required"], [])
 
+    def test_view_index_continuation_prompts_in_both_locales(self):
+        pages = [{"library_id": "L-1", "library_name": "A", "body": "body", "part": 1,
+                  "total_parts": total, "cursor": "0123456789"} for total in (2, 4)]
+        for locale, document in (("en", self.english), ("zh", self.overlay)):
+            with self.subTest(locale=locale):
+                process = self.run_python("-c", """
+import json
+import sys
+from coglib.render import render_tool_result
+
+for page in json.load(sys.stdin):
+    print(render_tool_result("view_index", page).split("\\n</coglib:beliefs>\\n", 1)[1])
+""", locale=locale, data=json.dumps(pages).encode("utf-8"))
+                self.assertEqual(process.returncode, 0, process.stderr)
+                self.assertEqual(process.stdout.decode("utf-8").splitlines(), [
+                    document["board_texts"][key].format(next_part=2, **page)
+                    for key, page in zip(("index_part_more", "index_parts_more"), pages)
+                ])
+
     def test_bind_hook_recognizes_the_active_receipt_template(self):
         template = self.english["render_texts"]["bind_bound"]
         template = re.sub(r"^[^{]+", lambda match: match[0].upper(), template)

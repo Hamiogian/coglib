@@ -248,6 +248,9 @@ def validate_tool_args(tool_name: str, args: dict) -> dict:
             if type(cursor) is str and re.search(r"\S", cursor) is None:
                 raise error(INVALID_CURSOR)
         raise error(INVALID_ARGUMENT, field=field, reason=reason)
+    if tool_name == "view_index" and type(args) is dict and "part" in args and "cursor" not in args:
+        raise error(INVALID_ARGUMENT, field="arguments.part",
+                    reason=INVALID_ARGUMENT_REASONS["part_requires_cursor"].format())
     if (fields := _UPDATE_FIELDS.get(tool_name)) and not args.keys() & fields:
         raise error(INVALID_ARGUMENT, field="arguments", reason=INVALID_ARGUMENT_REASONS[f"{tool_name}_empty"])
     return args

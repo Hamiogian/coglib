@@ -115,6 +115,7 @@ Views, notifications and receipts.
 - `board_texts.index_diary_empty`
 - `board_texts.index_concept_continued`
 - `board_texts.index_part_more`
+- `board_texts.index_parts_more`
 - `board_texts.absorb_invitation`
 - `board_texts.absorb_now`
 - `board_texts.ready_to_close`
@@ -200,6 +201,8 @@ Tool and JSON-RPC errors.
 - `error_contract.invalid_argument_reasons.below_minimum`
 - `error_contract.invalid_argument_reasons.from_line_out_of_range`
 - `error_contract.invalid_argument_reasons.cursor_alone`
+- `error_contract.invalid_argument_reasons.part_requires_cursor`
+- `error_contract.invalid_argument_reasons.part_out_of_range`
 - `error_contract.invalid_argument_reasons.missing_with_example`
 - `error_contract.invalid_argument_reasons.consolidate_same_concept`
 - `error_contract.invalid_argument_reasons.consolidate_target_concept`
