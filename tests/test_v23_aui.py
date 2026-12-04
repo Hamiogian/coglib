@@ -11,7 +11,7 @@ import socket
 from coglib import contract, daemon, errors, render, store
 from coglib.engine import LibraryEngine
 from coglib.registry import Registry
-from tests import ENTRY, ROOT, TIMEOUT, DaemonTestCase, IsolatedTestCase
+from tests import ENTRY, ROOT, TIMEOUT, DaemonTestCase, IsolatedTestCase, db_rows
 
 
 class V23EngineTests(IsolatedTestCase):
@@ -157,6 +157,43 @@ class V23EngineTests(IsolatedTestCase):
         self.assertEqual(LibraryEngine(self.path, self.library_id).admin_entry("A-1")["explanation"],
                          "new session informed")
 
+    def test_ack_review_requires_reading_in_current_context_and_audits_trimmed_reason(self):
+        self.call("create_concept", {"concept_ip": "A", "name": "Alpha", "understanding": "u"})
+        self.call("create_entry", {"entry_ip": "A-1", **ENTRY})
+        self.call("create_entry", {"entry_ip": "A-2", **ENTRY, "explanation": "Depends on @A-1."})
+        args = {"entry_ip": "A-2", "target_ip": "A-1", "reason": "  The dependent inference still holds.\n"}
+        self.call("update_entry", {"entry_ip": "A-1", "belief": "Revised wording"})
+        self.assertEqual(self.call("ack_review", args)["reason"], args["reason"].strip())
+
+        self.call("update_entry", {"entry_ip": "A-1", "belief": "Narrower premise"})
+        self.call("view_index")
+        pending = self.call("list_reviews")
+        self.assertEqual(len(pending["pending_reviews"]), 1)
+        for validation_args in ({}, {"reason": " \t\n"}, {"reason": "理" * 501}):
+            self.assert_error("INVALID_ARGUMENT", self.call, "ack_review", {"entry_ip": "A-2"} | validation_args)
+        self.assert_error("ENTRY_NOT_FOUND", self.call, "ack_review", args | {"entry_ip": "A-3"})
+        self.assert_error("REVIEW_NOT_FOUND", self.call, "ack_review", args | {"target_ip": "A-3"})
+        self.assert_error("REVIEW_NOT_FOUND", self.call, "ack_review", args | {"entry_ip": "A-1"})
+        self.assertEqual(self.assert_error("READ_BEFORE_ACK", self.call, "ack_review", args), {"entry_ip": "A-2"})
+        self.assert_error("READ_BEFORE_ACK", self.call, "ack_review", {"entry_ip": "A-2", "reason": args["reason"]})
+        self.assertEqual(self.call("list_reviews"), pending)
+
+        self.call("query_entry", {"entry_ip": "A-2"})
+        receipt = self.call("ack_review", args)
+        reason = args["reason"].strip()
+        self.assertEqual(receipt["reason"], reason)
+        self.assertEqual(render.render_tool_result("ack_review", receipt).splitlines()[1],
+                         contract.RENDER_TEXTS["review_reaffirmed"].format(reason=reason))
+        self.assertEqual(self.call("list_reviews"), {"pending_reviews": []})
+        rows = db_rows(self.path, "SELECT summary_json FROM audit_log WHERE tool = 'ack_review'")
+        self.assertEqual([json.loads(summary)["reason"] for summary, in rows], [reason, reason])
+
+        self.call("delete_entry", {"entry_ip": "A-1"})
+        self.call("view_index")
+        self.assert_error("CANNOT_ACK_BLACK_LINK", self.call, "ack_review", args)
+        self.assert_error("REVIEW_NOT_FOUND", self.call, "ack_review", {"entry_ip": "A-2", "reason": reason})
+        self.assertEqual(self.call("list_reviews")["pending_reviews"][0]["level"], "black")
+
     def test_consolidate_entries_at_full_capacity_migrates_refs_with_grey_review(self):
         self.call("create_concept", {"concept_ip": "A", "name": "Alpha", "understanding": "u"})
         self.call("create_concept", {"concept_ip": "B", "name": "Beta", "understanding": "u"})
@@ -202,6 +239,8 @@ class V23EngineTests(IsolatedTestCase):
         self.assertIn("consolidated: A-1, A-2, A-3 -> A-11", rendered)
         self.assertIn("@A-1 -> @A-11", rendered)
         self.assertIn("<coglib:review_alert black=\"0\" grey=\"1\">", rendered)
+        self.assertIn("Deeper claim holding 1-3", rendered)
+        self.assertIn("Anchored in @A-11.", rendered)
 
         # Downstream B-1 prose rewritten cleanly, occurrences aggregated (1 + 2 = 3 in explanation), grey review set.
         b1 = self.call("query_entry", {"entry_ip": "B-1"})
@@ -219,7 +258,7 @@ class V23EngineTests(IsolatedTestCase):
         self.assertEqual((reviews[0]["entry_ip"], reviews[0]["target_ip"], reviews[0]["level"]),
                          ("B-1", "A-11", "grey"))
 
-        # Source entries removed; capacity dropped 10 -> 8 so new entry succeeds; idempotent replay matches.
+        # Source entries were removed and replay returns the stored receipt with fresh compact reminders.
         self.assert_error("ENTRY_NOT_FOUND", self.call, "query_entry", {"entry_ip": "A-1"})
         self.assertEqual(self.call("consolidate_entries", {
             "source_entry_ips": ["A-1", "A-2", "A-3"],
@@ -229,7 +268,7 @@ class V23EngineTests(IsolatedTestCase):
             "explanation": "Synthesizes 1, 2, 3.",
             "evidence_chain": "All three original sources.",
             "request_id": "cons-1",
-        }), receipt)
+        }), receipt | {"pending_reviews_reminder": b1["pending_reviews"]})
         self.call("create_entry", {"entry_ip": "A-12", **ENTRY, "belief": "now fits"})
 
     def test_consolidate_reusing_source_address_and_validation_guards(self):

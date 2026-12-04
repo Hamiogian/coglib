@@ -21,7 +21,11 @@ class EntryAndIndexTests(EngineTestCase):
         self.engine.write_entry("update", "A-1", confidence="low")
         before = self.state()
         reviews = self.engine.view_index()["pending_reviews"]
-        self.assertEqual(self.engine.list_reviews(), {"pending_reviews": reviews})
+        self.assertEqual(self.engine.list_reviews(), {"pending_reviews": [reviews[0] | {
+            "downstream_belief": "original belief", "downstream_confidence": "medium",
+            "upstream_belief": "original belief", "upstream_confidence": "low",
+            "citations": [{"field": "explanation", "excerpt": "@A-1"}],
+        }]})
         self.assertEqual(self.state(), before)
 
     def test_capacity_chosen_numbers_and_write_receipt(self):
@@ -180,7 +184,7 @@ class MRUTests(EngineTestCase):
             lambda: self.engine.write_entry(**args),
             lambda: self.engine.manage_concept("update", concept_ip="A", name="A", understanding="topic A"),
             lambda: self.engine.manage_concept("move_entry", entry_ip="A-1", target_concept_ip="A"),
-            lambda: self.engine.write_entry("ack_review", "B-1"),
+            lambda: self.engine.write_entry("ack_review", "B-1", reason="The premise still holds."),
         ):
             self.assert_mru(operation)
         before = self.persisted_state()
@@ -193,7 +197,8 @@ class MRUTests(EngineTestCase):
             ("REVIEW_NOT_FOUND", self.engine.write_entry, ("ack_review", "B-1")),
         ):
             with self.subTest(code=code):
-                kwargs = {"concept_ip": "A"} if code == "CONCEPT_NOT_EMPTY" else {}
+                kwargs = {"CONCEPT_NOT_EMPTY": {"concept_ip": "A"},
+                          "REVIEW_NOT_FOUND": {"reason": "The premise still holds."}}.get(code, {})
                 self.assert_error(code, operation, *arguments, **kwargs)
                 self.assertEqual(self.persisted_state(), before)
 
@@ -352,7 +357,7 @@ class SearchTests(EngineTestCase):
         cursor = self.engine.search_entries("original", limit=1)["cursor"]
         generation = self.state()[0]["content_generation"]
         self.engine.query_entry("B-1")
-        self.engine.write_entry("ack_review", "B-1")
+        self.engine.write_entry("ack_review", "B-1", reason="The revised basis supports the claim.")
         self.assertEqual(self.state()[0]["content_generation"], generation)
         self.assertEqual(len(self.engine.search_entries("original", limit=1, cursor=cursor)["results"]), 1)
 

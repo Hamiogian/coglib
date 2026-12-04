@@ -1,7 +1,8 @@
 """Acceptance §VIII.5–7: object references, relocation preflight, and retries."""
 
-from coglib import store
-from tests import CONTRACT, EngineTestCase, db_rows
+from coglib import render, store
+from coglib.contract import RENDER_TEXTS
+from tests import CONTRACT, ENTRY, EngineTestCase, db_rows
 
 
 def affected(entry_ip, target_ip, field, occurrences, review_level):
@@ -12,6 +13,12 @@ def affected(entry_ip, target_ip, field, occurrences, review_level):
 def review(entry_ip, target_ip, fields, level="grey"):
     return dict(entry_ip=entry_ip, target_ip=target_ip, fields=fields, level=level,
                 event={"grey": "updated", "black": "deleted"}[level])
+
+
+def review_context(upstream_belief, upstream_confidence, *, downstream_belief=ENTRY["belief"], citations=()):
+    return dict(upstream_belief=upstream_belief, upstream_confidence=upstream_confidence,
+                downstream_belief=downstream_belief, downstream_confidence=ENTRY["confidence"],
+                citations=[{"field": field, "excerpt": excerpt} for field, excerpt in citations])
 
 
 class BackpropagationTests(EngineTestCase):
@@ -38,7 +45,7 @@ class BackpropagationTests(EngineTestCase):
         self.assertEqual(belief["affected_references"], [
             affected("DOWN-1", "SRC-1", "evidence_chain", 1, "grey_updated")
         ])
-        self.engine.write_entry("ack_review", "DOWN-1")
+        self.engine.write_entry("ack_review", "DOWN-1", reason="The new wording supports the evidence.")
         confidence = self.engine.write_entry("update", "SRC-1", confidence="high")
         self.assertEqual(confidence["affected_references"], [
             affected("DOWN-1", "SRC-1", "evidence_chain", 1, "grey_updated")
@@ -85,15 +92,23 @@ class BackpropagationTests(EngineTestCase):
         self.create("RESULT-3", explanation="@METHOD-1")
         self.create("LATER-1", explanation="@MODEL-2")
         example = CONTRACT["reference_notification_example"]
+
+        def original_context(belief):
+            model, result = example["pending_reviews_reminder"]
+            return [model | review_context(belief, "medium", downstream_belief="@METHOD-1",
+                                           citations=[("evidence_chain", "@METHOD-1 and @METHOD-1")]),
+                    result | review_context(belief, "medium", citations=[("explanation", "@METHOD-1")])]
+
         first = self.engine.write_entry("update", "METHOD-1", belief="first revision")
         self.assertEqual(first, example | {"revision": first["revision"], "field_lengths": first["field_lengths"],
+                                          "pending_reviews_reminder": original_context("first revision"),
                                           "references": [], "concepts": [
                                               {"concept_ip": "METHOD", "name": "METHOD", "entry_count": 1,
                                                "related_concepts": []}]})
         self.assertEqual(self.engine.query_entry("LATER-1")["pending_reviews"], [])
         repeated = self.engine.write_entry("update", "METHOD-1", belief="second revision")
         self.assertEqual(repeated["affected_references"], example["affected_references"])
-        self.assertEqual(repeated["pending_reviews_reminder"], example["pending_reviews_reminder"])
+        self.assertEqual(repeated["pending_reviews_reminder"], original_context("second revision"))
 
         self.engine.manage_concept("move_entry", entry_ip="MODEL-2", target_concept_ip="MOVED", target_entry_number=8)
         self.engine.manage_concept("move_entry", entry_ip="METHOD-1", target_concept_ip="NEWMETHOD")
@@ -115,7 +130,12 @@ class BackpropagationTests(EngineTestCase):
         self.assertEqual(removed["affected_references"],
                          [row | {"review_level": "black_deleted"} for row in expected_affected])
         self.assertEqual(removed["pending_reviews_reminder"],
-                         [row | {"event": "deleted", "level": "black"} for row in expected])
+                         [expected[0] | {"event": "deleted", "level": "black"} | review_context(
+                             None, None, downstream_belief="@NEWMETHOD-1",
+                             citations=[("evidence_chain", "@NEWMETHOD-1 and @NEWMETHOD-1")],
+                         ), expected[1] | {"event": "deleted", "level": "black"} | review_context(
+                             None, None, citations=[("explanation", "@NEWMETHOD-1")],
+                         )])
 
     def test_noop_clears_zero_greys_and_partial_update_retains_black_until_prose_is_clean(self):
         for ip in ("A", "B", "C", "D"):
@@ -141,7 +161,9 @@ class BackpropagationTests(EngineTestCase):
         self.assertEqual(changed["retained_fields"], ["explanation", "evidence_chain"])
         self.assertEqual(changed["retained_fields_notice"], CONTRACT["reference_notification_example"]["retained_fields_notice"])
         self.assertEqual(changed["affected_references"], [affected("D-1", "C-1", "explanation", 1, "grey_updated")])
-        self.assertEqual(changed["pending_reviews_reminder"], [black, downstream])
+        self.assertEqual(changed["pending_reviews_reminder"], [black, downstream | review_context(
+            "amended", "medium", citations=[("explanation", "@C-1")],
+        )])
         current = self.engine.admin_entry("C-1")
         self.assertEqual(current["explanation"], "@A-1 @B-1")
         self.assertEqual(current["evidence_chain"], "(@B-1)")
@@ -168,16 +190,18 @@ class BackpropagationTests(EngineTestCase):
         self.engine.write_entry("delete", "C-1")
         state = self.state()
         before = self.engine.admin_entry("D-1")
+        reason = "The evidence still supports the claim."
         self.assertEqual(self.assert_error("CANNOT_ACK_BLACK_LINK", self.engine.write_entry, "ack_review", "D-1",
-                                           target_ip="C-1"), {"entry_ip": "D-1", "target_ip": "C-1"})
-        scoped = self.engine.write_entry("ack_review", "D-1", target_ip="A-1")
+                                           target_ip="C-1", reason=reason), {"entry_ip": "D-1", "target_ip": "C-1"})
+        scoped = self.engine.write_entry("ack_review", "D-1", target_ip="A-1", reason=reason)
         black = review("D-1", "C-1", ["explanation"], "black")
         self.assertEqual(scoped, {"entry_ip": "D-1", "status": "ack_review", "revision": state[0]["revision"],
+                                  "reason": reason,
                                   "pending_reviews_reminder": [review("D-1", "B-1", ["explanation"]), black]})
-        self.assert_error("REVIEW_NOT_FOUND", self.engine.write_entry, "ack_review", "D-1", target_ip="A-1")
-        unscoped = self.engine.write_entry("ack_review", "D-1")
+        self.assert_error("REVIEW_NOT_FOUND", self.engine.write_entry, "ack_review", "D-1", target_ip="A-1", reason=reason)
+        unscoped = self.engine.write_entry("ack_review", "D-1", reason=reason)
         self.assertEqual(unscoped["pending_reviews_reminder"], [black])
-        self.assert_error("REVIEW_NOT_FOUND", self.engine.write_entry, "ack_review", "D-1")
+        self.assert_error("REVIEW_NOT_FOUND", self.engine.write_entry, "ack_review", "D-1", reason=reason)
         self.assertEqual(self.state(), state)
         self.assertEqual(self.engine.admin_entry("D-1"), before | {"pending_reviews": [black]})
         self.assertEqual(self.engine.admin_entry("E-1")["pending_reviews"], [])
@@ -196,7 +220,11 @@ class BackpropagationTests(EngineTestCase):
             affected("DOWN-1", "NEW-8", "evidence_chain", 1, "black_deleted"),
             affected("NEW-8", "NEW-1", "belief", 1, None),
         ])
-        self.assertEqual(result["pending_reviews_reminder"], [review("DOWN-1", "NEW-8", ["evidence_chain"], "black")])
+        self.assertEqual(result["pending_reviews_reminder"], [review("DOWN-1", "NEW-8", ["evidence_chain"], "black")
+                         | review_context(None, None, citations=[("evidence_chain", "@NEW-8")])])
+        rendered = render.render_tool_result("delete_concept", result)
+        self.assertIn(RENDER_TEXTS["review_black_group_heading"].format(target="NEW-8"), rendered)
+        self.assertIn(RENDER_TEXTS["review_black_guidance"], rendered)
         self.assertEqual(self.assert_error("BLACK_IP_LOCKED", self.concept, "NEW"),
                          {"concept_ip": "NEW", "locked_ips": ["NEW-8"]})
         self.engine.write_entry("delete", "DOWN-1")
@@ -217,6 +245,105 @@ class BackpropagationTests(EngineTestCase):
         result = self.engine.write_entry("delete", "C-1")
         self.assertNotIn("pending_reviews_reminder", result)
         self.create("A-1")
+
+    def test_review_context_uses_current_beliefs_and_exact_bounded_citations(self):
+        self.concept("MEDIA")
+        self.concept("CRYPTO")
+        self.create("MEDIA-2")
+        self.create("MEDIA-3", belief="The coverage depends on @MEDIA-2.", confidence="high",
+                    evidence_chain="Sources recorded by @MEDIA-2.")
+        self.create("CRYPTO-1")
+        self.create("CRYPTO-10")
+        first = "对照 @CRYPTO-1 和 @CRYPTO-1。"
+        long_line = "甲" * 100 + "(@CRYPTO-1)" + "乙" * 100
+        self.create("CRYPTO-3", belief="The security estimate still depends on the premise.", confidence="low",
+                    explanation=f"Other premise @CRYPTO-10.\n{first}\n{long_line}\nThird @CRYPTO-1.")
+
+        expected = []
+        for target, entry, upstream, downstream, confidence, citations in (
+            ("MEDIA-2", "MEDIA-3", "Coverage now excludes syndicated stories.", "The coverage depends on @MEDIA-2.",
+             "high", [("evidence_chain", "Sources recorded by @MEDIA-2.")]),
+            ("CRYPTO-1", "CRYPTO-3", "The estimate assumes independent keys.",
+             "The security estimate still depends on the premise.", "low",
+             [("explanation", f"…{first}…"), ("explanation", "…" + "甲" * 79 + "(@CRYPTO-1)" + "乙" * 79 + "…")]),
+        ):
+            receipt = self.engine.write_entry("update", target, belief=upstream, confidence="high")
+            detail = next(item for item in receipt["pending_reviews_reminder"] if item["target_ip"] == target)
+            self.assertEqual(detail["entry_ip"], entry)
+            self.assertEqual({key: detail[key] for key in ("upstream_belief", "upstream_confidence",
+                                                          "downstream_belief", "downstream_confidence", "citations")},
+                             review_context(upstream, "high", downstream_belief=downstream, citations=citations)
+                             | {"downstream_confidence": confidence})
+            write_text = render.render_tool_result("update_entry", receipt)
+            self.assertIn(upstream, write_text)
+            self.assertIn(downstream, write_text)
+            self.assertNotIn("@CRYPTO-10", write_text)
+            for _, excerpt in citations:
+                self.assertIn(excerpt, write_text)
+            expected.append(detail)
+
+        listing = self.engine.list_reviews()
+        self.assertEqual(listing["pending_reviews"], expected[::-1])
+        text = render.render_tool_result("list_reviews", listing)
+        for detail in expected:
+            self.assertIn(detail["upstream_belief"], text)
+            self.assertIn(detail["downstream_belief"], text)
+            for citation in detail["citations"]:
+                self.assertIn(citation["excerpt"], text)
+        self.assertNotIn("@CRYPTO-10", text)
+        self.assertEqual(text.count(RENDER_TEXTS["review_grey_guidance"]), 1)
+
+    def test_receipts_expand_five_new_reviews_and_keep_earlier_reviews_compact(self):
+        for ip in ("TOPIC", "DOWN", "OLD", "FAR"):
+            self.concept(ip)
+        self.create("TOPIC-1")
+        self.create("OLD-1", belief="Old premise body.")
+        self.create("TOPIC-2", belief="Earlier focal belief.", explanation="Prior evidence @OLD-1.")
+        self.create("FAR-1", belief="Earlier remote belief.", explanation="Remote evidence @OLD-1.")
+        self.engine.write_entry("delete", "OLD-1")
+        numbers = (7, 3, 2, 10, 4, 5, 6)
+        for number in numbers:
+            self.create(f"DOWN-{number}", belief=f"Dependent belief {number}.", explanation=f"Support {number} @TOPIC-1.")
+
+        receipt = self.engine.write_entry("update", "TOPIC-1", belief="Revised premise body.")
+        reviews = receipt["pending_reviews_reminder"]
+        expected = [f"DOWN-{number}" for number in (10, 2, 3, 4, 5)]
+        self.assertEqual([item["entry_ip"] for item in reviews if "downstream_belief" in item], expected)
+        text = render.render_tool_result("update_entry", receipt)
+        self.assertIn('<coglib:review_alert black="2" grey="7">', text)
+        positions = [text.index(f"- {ip} [medium]") for ip in expected]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("Dependent belief 6.", text)
+        self.assertNotIn("Dependent belief 7.", text)
+        self.assertIn(RENDER_TEXTS["review_group_more"].format(count=2), text)
+        self.assertIn(RENDER_TEXTS["review_black"].format(entries="TOPIC-2", target="OLD-1"), text)
+        self.assertIn(RENDER_TEXTS["reviews_elsewhere"].format(count=1), text)
+        for hidden in ("Prior evidence", "Remote evidence", "Earlier focal belief", "Earlier remote belief",
+                       RENDER_TEXTS["review_black_guidance"]):
+            self.assertNotIn(hidden, text)
+
+        listing = self.engine.list_reviews()
+        self.assertTrue(all("downstream_belief" in item for item in listing["pending_reviews"]))
+        text = render.render_tool_result("list_reviews", listing)
+        for number in numbers:
+            self.assertIn(f"Dependent belief {number}.", text)
+        self.assertIn("Prior evidence", text)
+        self.assertIn("Remote evidence", text)
+        self.assertNotIn(RENDER_TEXTS["review_group_more"].format(count=2), text)
+        self.assertLess(text.index(RENDER_TEXTS["review_black_group_heading"].format(target="OLD-1")),
+                        text.index(RENDER_TEXTS["review_grey_group_heading"].format(target="TOPIC-1", confidence="medium")))
+
+        for tool, result in (("view_index", self.engine.view_index(expanded_concepts=[])),
+                             ("query_concept", self.engine.query_concept("DOWN"))):
+            self.assertTrue(all("downstream_belief" not in item for item in result["pending_reviews"]))
+            compact = render.render_tool_result(tool, result).split("<coglib:review_alert", 1)[1].split(
+                "</coglib:review_alert>", 1,
+            )[0]
+            self.assertIn(RENDER_TEXTS["review_grey_multiple"].format(
+                entries=", ".join(sorted(f"DOWN-{number}" for number in numbers)), target="TOPIC-1",
+            ), compact)
+            for hidden in ("Revised premise body.", "Dependent belief", "Support", "Prior evidence"):
+                self.assertNotIn(hidden, compact)
 
 
 class RelocationTests(EngineTestCase):
@@ -432,7 +559,11 @@ class IdempotencyTests(EngineTestCase):
         self.create("B-1", explanation="@A-1")
         args = {"action": "update", "entry_ip": "A-1", "belief": "first", "request_id": "once"}
         first = self.engine.write_entry(**args)
-        self.assertEqual(first["pending_reviews_reminder"], [review("B-1", "A-1", ["explanation"])])
+        grey = review("B-1", "A-1", ["explanation"])
+        self.assertEqual(first["pending_reviews_reminder"], [grey | review_context(
+            "first", "medium", citations=[("explanation", "@A-1")],
+        )])
+        self.assertEqual(self.engine.write_entry(**args)["pending_reviews_reminder"], [grey])
         self.engine.write_entry("delete", "A-1")
         before = self.persisted_state()
         replay = self.engine.write_entry(**dict(reversed(list(args.items()))))

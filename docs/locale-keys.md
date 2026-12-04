@@ -107,6 +107,17 @@ Views, notifications and receipts.
 - `render_texts.unlinked_mentions_hint`
 - `render_texts.missing_mentions_hint`
 - `render_texts.many_relations`
+- `render_texts.review_grey_group_heading`
+- `render_texts.review_upstream_belief`
+- `render_texts.review_black_group_heading`
+- `render_texts.review_downstream_entry`
+- `render_texts.review_field_explanation`
+- `render_texts.review_field_evidence_chain`
+- `render_texts.review_citation_excerpt`
+- `render_texts.review_group_more`
+- `render_texts.review_grey_guidance`
+- `render_texts.review_black_guidance`
+- `render_texts.review_reaffirmed`
 - `board_texts.size_kb`
 - `board_texts.index_goal`
 - `board_texts.index_goal_empty`
@@ -177,6 +188,7 @@ Tool and JSON-RPC errors.
 - `error_contract.codes.SAME_CONCEPT`
 - `error_contract.codes.READ_BEFORE_UPDATE`
 - `error_contract.codes.READ_BEFORE_CONSOLIDATE`
+- `error_contract.codes.READ_BEFORE_ACK`
 - `error_contract.invalid_argument_reasons.expected_type`
 - `error_contract.invalid_argument_reasons.unexpected_value`
 - `error_contract.invalid_argument_reasons.required_pattern`

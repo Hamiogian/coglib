@@ -117,7 +117,7 @@ class RelatedConceptTests(EngineTestCase):
         self.assertEqual(self.engine.write_entry("delete", "FRUIT-9")["concepts"], [focal[0] | {"entry_count": 5}])
         self.engine.write_entry("update", "FRUIT-1", explanation="@CITRUS-3")
         self.engine.write_entry("update", "CITRUS-3", belief="revised upstream")
-        self.assertNotIn("concepts", self.engine.write_entry("ack_review", "FRUIT-1"))
+        self.assertNotIn("concepts", self.engine.write_entry("ack_review", "FRUIT-1", reason="Premise still fits."))
         search = self.engine.search_entries("original explanation", limit=50)
         self.assertEqual([concept["concept_ip"] for concept in search["concepts"]], ["CITRUS", "FRUIT"])
         self.assertEqual(search["concepts"][1], focal[0])
@@ -296,7 +296,7 @@ class SplitDispatchTests(IsolatedTestCase):
             ("create_entry", {"entry_ip": "A-1", **ENTRY, "request_id": "first"}),
             ("create_entry", {"entry_ip": "A-2", **ENTRY, "explanation": "@A-1"}),
             ("update_entry", {"entry_ip": "A-1", "belief": "Revised"}),
-            ("ack_review", {"entry_ip": "A-2", "target_ip": "A-1"}),
+            ("ack_review", {"entry_ip": "A-2", "target_ip": "A-1", "reason": "Premise still fits."}),
             ("differentiate_concept", {"concept_ip": "A", "new_concept_ip": "B", "name": "Beta",
                                        "understanding": "Part", "entry_ips": ["A-2"]}),
             ("move_entry", {"entry_ip": "B-2", "target_concept_ip": "A"}),

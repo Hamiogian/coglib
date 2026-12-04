@@ -154,6 +154,72 @@ for page in json.load(sys.stdin):
                     for key, page in zip(("index_part_more", "index_parts_more"), pages)
                 ])
 
+    def test_review_context_and_reaffirmation_render_in_both_locales(self):
+        for locale, document in (("en", self.english), ("zh", self.overlay)):
+            with self.subTest(locale=locale):
+                process = self.run_python("-c", """
+import json
+from pathlib import Path
+import sys
+from coglib import store
+from coglib.engine import LibraryEngine
+from coglib.errors import CoglibError
+from coglib.render import render_tool_result
+
+path = Path(sys.argv[1])
+store.init_library_db(path, "L-LOCALE", "Review locale")
+engine = LibraryEngine(path, "L-LOCALE", seen_entry_ids=set())
+engine.manage_concept("create", concept_ip="A", name="A", understanding="前提")
+entry = {"belief": "旧前提", "confidence": "medium", "explanation": "解说", "evidence_chain": "证据"}
+for number in (1, 2):
+    engine.write_entry("create", f"A-{number}", **entry)
+for number in range(3, 9):
+    engine.write_entry("create", f"A-{number}", **(entry | {
+        "belief": "下游信念", "explanation": "依据 @A-1", "evidence_chain": "依据 @A-2",
+    }))
+removed = render_tool_result("delete_entry", engine.write_entry("delete", "A-2"))
+updated = render_tool_result("update_entry", engine.write_entry("update", "A-1", belief="新前提", confidence="high"))
+listing = render_tool_result("list_reviews", engine.list_reviews())
+engine.view_index()
+args = {"entry_ip": "A-3", "reason": "范围改变后，证据仍适用。"}
+try:
+    engine.mutate("ack_review", args)
+except CoglibError as error:
+    denied = render_tool_result("ack_review", error.to_payload(), is_error=True)
+engine.query_entry("A-3")
+acknowledged = render_tool_result("ack_review", engine.mutate("ack_review", args))
+print(json.dumps([removed, updated, listing, denied, acknowledged]))
+""", self.workspace / f"{locale}.db", locale=locale)
+                self.assertEqual(process.returncode, 0, process.stderr)
+                removed, updated, listing, denied, acknowledged = json.loads(process.stdout)
+                templates = document["render_texts"]
+                grey = [templates[key].format(target="A-1", confidence="high", belief="新前提")
+                        for key in ("review_grey_group_heading", "review_upstream_belief", "review_grey_guidance")]
+                black = [templates[key].format(target="A-2")
+                         for key in ("review_black_group_heading", "review_black_guidance")]
+                for line in grey:
+                    self.assertIn(line, updated)
+                    self.assertIn(line, listing)
+                for line in black:
+                    self.assertIn(line, removed)
+                    self.assertIn(line, listing)
+                self.assertLess(listing.index(black[0]), listing.index(grey[0]))
+                for receipt in (removed, updated):
+                    self.assertIn(templates["review_group_more"].format(count=1), receipt)
+                    self.assertIn(templates["review_downstream_entry"].format(
+                        entry_ip="A-3", confidence="medium", belief="下游信念",
+                    ), receipt)
+                self.assertIn(templates["review_citation_excerpt"].format(
+                    field=templates["review_field_explanation"], excerpt="依据 @A-1",
+                ), updated)
+                self.assertIn(templates["review_citation_excerpt"].format(
+                    field=templates["review_field_evidence_chain"], excerpt="依据 @A-2",
+                ), removed)
+                self.assertIn(document["error_contract"]["codes"]["READ_BEFORE_ACK"].format(entry_ip="A-3"), denied)
+                self.assertEqual(acknowledged.splitlines()[1], templates["review_reaffirmed"].format(
+                    reason="范围改变后，证据仍适用。",
+                ))
+
     def test_bind_hook_recognizes_the_active_receipt_template(self):
         template = self.english["render_texts"]["bind_bound"]
         template = re.sub(r"^[^{]+", lambda match: match[0].upper(), template)

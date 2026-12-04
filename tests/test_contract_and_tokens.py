@@ -21,7 +21,7 @@ SPLIT_REQUIRED = {
     "update_entry": ["entry_ip"],
     "delete_entry": ["entry_ip"],
     "consolidate_entries": ["source_entry_ips", "entry_ip", "belief", "confidence", "explanation", "evidence_chain"],
-    "ack_review": ["entry_ip"],
+    "ack_review": ["entry_ip", "reason"],
     "create_concept": ["concept_ip", "name", "understanding"],
     "update_concept": ["concept_ip"],
     "readdress_concept": ["concept_ip", "new_concept_ip"],
@@ -79,13 +79,14 @@ class ContractTests(IsolatedTestCase):
             *SPLIT_REQUIRED, *BOARD_REQUIRED, *CONVENIENCE_REQUIRED,
         ])
         constants = {name: value for name, value in vars(errors).items() if name.isupper()}
-        self.assertEqual(len(constants), 35)
+        self.assertEqual(len(constants), 36)
         self.assertEqual(constants, {code: code for code in CONTRACT["error_contract"]["codes"]})
         self.assertEqual(contract.ERROR_CODES, CONTRACT["error_contract"]["codes"])
         error_details = {
             "CONCEPT_FULL": {"concept_ip": "DESTINATION"},
             "READ_BEFORE_UPDATE": {"entry_ip": "A-1"},
             "READ_BEFORE_CONSOLIDATE": {"entry_ips": "A-1, A-2"},
+            "READ_BEFORE_ACK": {"entry_ip": "A-1"},
         }
         for code, message in contract.ERROR_CODES.items():
             with self.subTest(code=code):

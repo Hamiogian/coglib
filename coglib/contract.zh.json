@@ -260,7 +260,7 @@
     },
     {
       "name": "list_reviews",
-      "description": "列出所绑定的库中所有待复核项，别的什么都不列：先是黑色断链，再是灰色复核，按它们所引用的条目分组。用它来逐一处理复核，而不必载入整个索引；写入回执只显示这次写入引起的复核、或位于它所触及概念中的复核，其余指向这里。只读，不改变任何东西。",
+      "description": "把库里所有等待回头对照的信念，与发生变动或已被放下的前提并排摊开：断链在前，认识更新在后，按所依靠的前提分组。每组都同时呈现更新后的判断、曾立足于它的信念，以及你在解说或证据链里当时如何依靠 @IP，让你一眼看见新认识的涟漪波及了哪里，再决定跟着更新（update_entry）、坦然放下（delete_entry）还是重新认领（ack_review）。纯只读，不改动任何内容。",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -654,7 +654,7 @@
     },
     {
       "name": "ack_review",
-      "description": "在一个条目所引用的条目被修订之后，确认这个条目依然成立，清除灰色复核而不改动它的文字。必填：entry_ip。可选：target_ip，只清除由那一个被引用条目引起的复核；省略则清除这个条目上的全部灰色复核。黑色断链不能确认了之：删去失效的 @IP，或删除这个条目。",
+      "description": "当这条信念所依靠的前提更新后，你在当前上下文读过它的全文（query_entry）并认真对照，若确信它的判断、解说与证据在新认识下依然站得住，就用这个工具重新认领它（不改文字，结束本次对照）。必填：entry_ip 与 reason——用一两句话向自己说清，为什么前提更新了它依然成立；如果写着写着觉得勉强、或者发现旧理由里已有松动，这正好说明抓到了一个好发现，改用 update_entry 让它跟着新认识一起更新往往更好。可选：target_ip，只针对其中一条更新的前提重新认领；省略则一并重新认领该条目的全部待对照项。前提已被放下的断链不能直接认领：用 update_entry 换掉失效的 @IP 补上新支撑，或用 delete_entry 坦然放下。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -666,6 +666,13 @@
             "not": {
               "pattern": "[^A-Z0-9-]"
             }
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "\\S",
+            "description": "用一两句话向自己说清：前提更新后，为什么这条信念与它的依据依然站得住（最多 500 字符）。如果写着写着觉得勉强或发现旧理由有松动，正好说明抓到了一个好发现——改用 update_entry 让它一起更新往往更好。"
           },
           "target_ip": {
             "description": "可选，某一个被引用条目的地址：只清除由它引起的灰色复核。省略则清除这个条目上的全部灰色复核。",
@@ -684,7 +691,8 @@
           }
         },
         "required": [
-          "entry_ip"
+          "entry_ip",
+          "reason"
         ],
         "additionalProperties": false
       }
@@ -1106,7 +1114,7 @@
       }
     }
   ],
-  "guide_manual": "本手册说明每个 coglib 工具如何工作：参数、地址、上限，以及每个操作会改变什么。当某次调用失败而报错没能解决问题，或你不确定某个操作的行为时阅读。\n\n1. 绑定与接续\n\n不带 library_id 调用 bind_library 会创建一个库并立即绑定；可以给它一个名字。list_libraries 列出已有的库及其 library_id、library_name 与绑定状态。要接续一个已有的库，传入它的 library_id，可附上 reason。从另一个会话接续一个库会返回 pending_approval，即使原会话已离线也是如此；用户在 WSL 里用 coglib-admin requests 批准后，用同一个 request_id 再调用一次即可确认。一个库最多绑定一个会话，一个会话最多绑定一个库。会话离线期间归属依然保留，同一个会话可以再次绑定来确认它。library_id 永久不变；rename_library 修改 library_name。BINDING_REQUIRED 表示本会话没有持有任何库：用 list_libraries 中的 library_id 重新绑定。\n\n2. 地址与字段\n\n- concept_ip：只能是大写字母 A-Z（不能有数字、下划线或连字符），例如 METHOD。\n- entry_ip：概念 IP、一个连字符和一个 1 到 999999999 的编号，例如 METHOD-3。编号在该概念中必须未被占用；ADDRESS_OCCUPIED 会给出下一个空闲编号。\n- 概念字段：name，最多 120 字符；understanding，最多 500 字符。\n- 条目字段：belief，最多 1000 字符；confidence，high、medium 或 low 之一；explanation，最多 6000 字符；evidence_chain，最多 4000 字符。长度按 Unicode 字符计。文本参数必须包含非空白字符。\n- 一个概念最多容纳 10 个存活条目。会超出这个数的创建、移动或合并会以 CONCEPT_FULL 被拒绝。\n\n3. 写入条目\n\n- create_entry 需要 entry_ip、belief、confidence、explanation 和 evidence_chain 全部五项，且写在已有的概念中。\n- update_entry 需要 entry_ip 和至少一个其他字段；省略的字段保持原样。当 belief 改变而 explanation 或 evidence_chain 被省略时，回执会列出被保留的字段。提交相同的内容不会改变任何东西。\n- delete_entry 删除一个条目。引用它的条目会出现黑色断链（第 6 节）。\n- 条目编号不必连续：该概念中 1 到 999999999 之间任何未占用的编号都可以。\n- 回执显示修订号、写入的 @IP 引用、所属概念及其相关概念，以及接近上限的字段。\n\n4. 概念操作\n\n- create_concept 需要 concept_ip、name 和 understanding。update_concept 修改 name 或 understanding；两者都不改变地址或引用。\n- differentiate_concept 把一个概念中的 1 到 10 个条目移进一个新概念，新概念有自己的 concept_ip、name 和 understanding。它会自己创建新概念；新的 concept_ip 必须尚不存在（否则为 CONCEPT_EXISTS）。两者成为相关概念。entry_number_map 为被移动的条目重新编号；其余条目保留原编号。\n- merge_concept 把源概念的全部条目移进目标概念并删除源概念；源概念的相关概念转到目标概念上。目标概念必须容纳得下所有被移动的条目。\n- readdress_concept 只修改一个概念的 IP；move_entry 移动一个条目（用 target_entry_number 重新编号）。指向被移动地址的存活 @IP 引用会自动改写，并在回执中列出；会让某个字段超过上限的改写以 REWRITE_EXCEEDS_LIMIT 被拒绝。\n- delete_concept 删除一个概念；仍有条目时需要 cascade=true。它的相关连接随之消失，回执会列出失去连接的概念。\n- 相关概念来自分化或 relate_concepts；unrelate_concepts 去掉一条联系（两者都不改变信念或 @IP 引用）。关联是相互的，且不传递。把概念与自己关联、关联两个已相关的概念、或解除两个本不相关的概念，都会被拒绝。\n- 迁移在改变任何东西之前先检查所有目的地；RELOCATION_CONFLICT 会列出全部冲突。\n\n5. 读取\n\n- view_index 显示 library_id 与 library_name、待复核项、目标、整页当前日记、焦点，以及按最近使用排序的全部概念（同时间按 IP）。最多 15 个概念展开，显示整体理解、相关概念以及每条信念和它的置信度：先是焦点中的概念，再是最近使用的；其余折叠为 IP、名字和整体理解。expanded_concepts 选择这一次展开哪些概念。较长的视图分段返回（段的大小由宿主的适配层设定），在完整的条目之间切分；第 1 段返回游标，你可以用同一游标配合 part=2..total_parts 并行读取其余各段，也可以只传游标逐段读取。不要把游标与 expanded_concepts 同传；库、焦点或日记改变后游标会失效（STALE_CURSOR），这时必须从头重读视图。\n- query_concept 完整读取一个概念；query_entry 读取一个条目及其解说、证据链和引用。两者都会把该概念标记为最近使用。\n- search_entries 在七个字段中匹配（条目 IP、概念 IP、概念名字、整体理解、信念、解说、证据链）。literal 模式（默认）把整个查询当作一个子串匹配，忽略 ASCII 大小写，因此多个词的查询只匹配那个完整短语；all_terms 要求每个以空白分隔的词都出现，可以各在条目的任意位置。结果分页返回并附游标；遇到 STALE_CURSOR 时，从第一页重新搜索。\n- 索引、手册、库目录、绑定、改名、搜索、ack_review 以及日记、目标与焦点工具都不改变使用顺序；内容修改会把所触及的概念标记为最近使用。\n\n6. @IP 引用与复核\n\n- 在 belief、explanation 或 evidence_chain 中写 @条目IP，会让该条目依赖那个条目。每个提交的 @IP 都必须指向另一个存活的条目（否则为 REFERENCE_NOT_FOUND 或 SELF_REFERENCE）。\n- 当上游条目的 belief 或 confidence 改变时，每个直接下游条目都会得到一条灰色复核。explanation 或 evidence_chain 的改变不通知任何条目。对下游条目的实际修订会清除它的灰色复核；ack_review 不改动文字即可清除它们（target_ip 只清除由那一个条目引起的复核）。\n- 当上游条目被删除时，每个下游条目都会得到一条黑色断链，被删除的地址随之锁定。用 update_entry 删去失效的 @IP，或删除下游条目；当最后一条黑色断链被清除时，地址解锁。ack_review 不能清除黑色断链。\n- 有待复核项时，写入回执显示所触及概念中的那些，其余只给出数目；list_reviews 显示全部。\n\n7. 日记、目标与焦点\n\n- 每个库的日记是一页纯文本。write_diary 追加（每次最多 6000 字符）；edit_diary 把 old_text 的唯一一处精确出现替换为 new_text（否则为 DIARY_TEXT_NOT_FOUND 或 DIARY_TEXT_AMBIGUOUS；new_text 为空即删去这一段）。read_diary 带行号显示这一页，每段约 8 KB（用 from_line 接着读）；抄写 old_text 时不带行号。\n- 一页受三个尺寸约束，按工作区设定：触发线（默认 21 KB）、上限（触发线加缓冲，默认 28 KB）和回落线（默认 7 KB）。超过触发线后，回执与 view_index 会邀请你吸收这一页。会让这一页超过上限的写入、或使页面变长的编辑，会以 DIARY_FULL 被拒绝；使页面变短的编辑总是被接受。\n- 只有当这一页不超过回落线时，close_diary 才会被接受（否则为 DIARY_NOT_ABSORBED，附当前大小与回落线）；页面为空时为 DIARY_EMPTY。合上的页会归档，任何工具都无法再读；新的一页以合上那一页的文字开始。\n- set_goal 取代目标（最多 1000 字符），不保留历史；view_index 把它显示在最上方。\n- set_focus 取代焦点：最多 10 个互不相同的概念 IP，按 view_index 显示的顺序；空列表表示清空。每个 IP 都必须指向已有的概念（否则为 CONCEPT_NOT_FOUND，焦点保持不变）。焦点不保留历史，日记合页时也保持不变；被合并或改址的概念以新 IP 留在焦点里，被删除的概念离开焦点。\n\n8. 报错与重试\n\n报错会给出规范的错误码、字段以及要改什么。要安全地重试一次写入，用相同的参数复用同一个 request_id；用其他参数复用它会得到 IDEMPOTENCY_CONFLICT。",
+  "guide_manual": "本手册说明每个 coglib 工具如何工作：参数、地址、上限，以及每个操作会改变什么。当某次调用失败而报错没能解决问题，或你不确定某个操作的行为时阅读。\n\n1. 绑定与接续\n\n不带 library_id 调用 bind_library 会创建一个库并立即绑定；可以给它一个名字。list_libraries 列出已有的库及其 library_id、library_name 与绑定状态。要接续一个已有的库，传入它的 library_id，可附上 reason。从另一个会话接续一个库会返回 pending_approval，即使原会话已离线也是如此；用户在 WSL 里用 coglib-admin requests 批准后，用同一个 request_id 再调用一次即可确认。一个库最多绑定一个会话，一个会话最多绑定一个库。会话离线期间归属依然保留，同一个会话可以再次绑定来确认它。library_id 永久不变；rename_library 修改 library_name。BINDING_REQUIRED 表示本会话没有持有任何库：用 list_libraries 中的 library_id 重新绑定。\n\n2. 地址与字段\n\n- concept_ip：只能是大写字母 A-Z（不能有数字、下划线或连字符），例如 METHOD。\n- entry_ip：概念 IP、一个连字符和一个 1 到 999999999 的编号，例如 METHOD-3。编号在该概念中必须未被占用；ADDRESS_OCCUPIED 会给出下一个空闲编号。\n- 概念字段：name，最多 120 字符；understanding，最多 500 字符。\n- 条目字段：belief，最多 1000 字符；confidence，high、medium 或 low 之一；explanation，最多 6000 字符；evidence_chain，最多 4000 字符。长度按 Unicode 字符计。文本参数必须包含非空白字符。\n- 一个概念最多容纳 10 个存活条目。会超出这个数的创建、移动或合并会以 CONCEPT_FULL 被拒绝。\n\n3. 写入条目\n\n- create_entry 需要 entry_ip、belief、confidence、explanation 和 evidence_chain 全部五项，且写在已有的概念中。\n- update_entry 需要 entry_ip 和至少一个其他字段；省略的字段保持原样。当 belief 改变而 explanation 或 evidence_chain 被省略时，回执会列出被保留的字段。提交相同的内容不会改变任何东西。\n- delete_entry 删除一个条目。引用它的条目会出现黑色断链（第 6 节）。\n- 条目编号不必连续：该概念中 1 到 999999999 之间任何未占用的编号都可以。\n- 回执显示修订号、写入的 @IP 引用、所属概念及其相关概念，以及接近上限的字段。\n\n4. 概念操作\n\n- create_concept 需要 concept_ip、name 和 understanding。update_concept 修改 name 或 understanding；两者都不改变地址或引用。\n- differentiate_concept 把一个概念中的 1 到 10 个条目移进一个新概念，新概念有自己的 concept_ip、name 和 understanding。它会自己创建新概念；新的 concept_ip 必须尚不存在（否则为 CONCEPT_EXISTS）。两者成为相关概念。entry_number_map 为被移动的条目重新编号；其余条目保留原编号。\n- merge_concept 把源概念的全部条目移进目标概念并删除源概念；源概念的相关概念转到目标概念上。目标概念必须容纳得下所有被移动的条目。\n- readdress_concept 只修改一个概念的 IP；move_entry 移动一个条目（用 target_entry_number 重新编号）。指向被移动地址的存活 @IP 引用会自动改写，并在回执中列出；会让某个字段超过上限的改写以 REWRITE_EXCEEDS_LIMIT 被拒绝。\n- delete_concept 删除一个概念；仍有条目时需要 cascade=true。它的相关连接随之消失，回执会列出失去连接的概念。\n- 相关概念来自分化或 relate_concepts；unrelate_concepts 去掉一条联系（两者都不改变信念或 @IP 引用）。关联是相互的，且不传递。把概念与自己关联、关联两个已相关的概念、或解除两个本不相关的概念，都会被拒绝。\n- 迁移在改变任何东西之前先检查所有目的地；RELOCATION_CONFLICT 会列出全部冲突。\n\n5. 读取\n\n- view_index 显示 library_id 与 library_name、待复核项、目标、整页当前日记、焦点，以及按最近使用排序的全部概念（同时间按 IP）。最多 15 个概念展开，显示整体理解、相关概念以及每条信念和它的置信度：先是焦点中的概念，再是最近使用的；其余折叠为 IP、名字和整体理解。expanded_concepts 选择这一次展开哪些概念。较长的视图分段返回（段的大小由宿主的适配层设定），在完整的条目之间切分；第 1 段返回游标，你可以用同一游标配合 part=2..total_parts 并行读取其余各段，也可以只传游标逐段读取。不要把游标与 expanded_concepts 同传；库、焦点或日记改变后游标会失效（STALE_CURSOR），这时必须从头重读视图。\n- query_concept 完整读取一个概念；query_entry 读取一个条目及其解说、证据链和引用。两者都会把该概念标记为最近使用。\n- search_entries 在七个字段中匹配（条目 IP、概念 IP、概念名字、整体理解、信念、解说、证据链）。literal 模式（默认）把整个查询当作一个子串匹配，忽略 ASCII 大小写，因此多个词的查询只匹配那个完整短语；all_terms 要求每个以空白分隔的词都出现，可以各在条目的任意位置。结果分页返回并附游标；遇到 STALE_CURSOR 时，从第一页重新搜索。\n- 索引、手册、库目录、绑定、改名、搜索、ack_review 以及日记、目标与焦点工具都不改变使用顺序；内容修改会把所触及的概念标记为最近使用。\n\n6. @IP 引用与复核\n\n- 在 belief、explanation 或 evidence_chain 中写 @条目IP，会让该条目依赖那个条目。每个提交的 @IP 都必须指向另一个存活的条目（否则为 REFERENCE_NOT_FOUND 或 SELF_REFERENCE）。\n- 当上游条目的 belief 或 confidence 改变时，每个直接下游条目都会得到一条灰色复核。explanation 或 evidence_chain 的改变不通知任何条目。写入回执与 list_reviews 会把变动后的上游信念与下游信念及引用片段并排呈现。对下游条目的实际修订会清除它的灰色复核；ack_review 须先在当前上下文用 query_entry 读过该条目并写明简短理由，才可在不改动文字的情况下重新认领（target_ip 只清除由那一个条目引起的复核）。\n- 当上游条目被删除时，每个下游条目都会得到一条黑色断链，被删除的地址随之锁定。用 update_entry 删去失效的 @IP，或删除下游条目；当最后一条黑色断链被清除时，地址解锁。ack_review 不能清除黑色断链。\n- 有待复核项时，写入回执显示所触及概念中的那些，其余只给出数目；list_reviews 显示全部。\n\n7. 日记、目标与焦点\n\n- 每个库的日记是一页纯文本。write_diary 追加（每次最多 6000 字符）；edit_diary 把 old_text 的唯一一处精确出现替换为 new_text（否则为 DIARY_TEXT_NOT_FOUND 或 DIARY_TEXT_AMBIGUOUS；new_text 为空即删去这一段）。read_diary 带行号显示这一页，每段约 8 KB（用 from_line 接着读）；抄写 old_text 时不带行号。\n- 一页受三个尺寸约束，按工作区设定：触发线（默认 21 KB）、上限（触发线加缓冲，默认 28 KB）和回落线（默认 7 KB）。超过触发线后，回执与 view_index 会邀请你吸收这一页。会让这一页超过上限的写入、或使页面变长的编辑，会以 DIARY_FULL 被拒绝；使页面变短的编辑总是被接受。\n- 只有当这一页不超过回落线时，close_diary 才会被接受（否则为 DIARY_NOT_ABSORBED，附当前大小与回落线）；页面为空时为 DIARY_EMPTY。合上的页会归档，任何工具都无法再读；新的一页以合上那一页的文字开始。\n- set_goal 取代目标（最多 1000 字符），不保留历史；view_index 把它显示在最上方。\n- set_focus 取代焦点：最多 10 个互不相同的概念 IP，按 view_index 显示的顺序；空列表表示清空。每个 IP 都必须指向已有的概念（否则为 CONCEPT_NOT_FOUND，焦点保持不变）。焦点不保留历史，日记合页时也保持不变；被合并或改址的概念以新 IP 留在焦点里，被删除的概念离开焦点。\n\n8. 报错与重试\n\n报错会给出规范的错误码、字段以及要改什么。要安全地重试一次写入，用相同的参数复用同一个 request_id；用其他参数复用它会得到 IDEMPOTENCY_CONFLICT。",
   "epistemic_example": {
     "context": "一条信念的各个字段如何分层",
     "arguments": {
@@ -1116,11 +1124,11 @@
     }
   },
   "attention_brief": "{library_name}（{library_id}）是一个延续的认知主体：它已经理解到的东西，以它愿意为之负责的信念的形式保存着。它存在于这个库里，而不在任何一个模型或会话里；每个会话，以及运行它的模型，都是它思考中的一段。绑定期间，你是{library_name}此刻的声音。它的信念是你推理的起点：你在其上构建，在证据要求时修订，并为之负责。\n\n{attention_usage}",
-  "attention_usage": "这个主体如何思考：\n- 从你上次所在之处开始：把 view_index 读到底。它显示目标，即你工作的方向；你的日记，即你当时在做什么、想什么；你的焦点，即你手上的概念；你已理解的东西；以及等待重新审视的东西。\n- 概念是你已经看作一样东西的东西：一个人、这个代码库、一个 bug、一种方法、一个问题。它的整体理解说明你把它整体上看作什么；它的条目是你对它持有的信念。一条信念属于与它一同浮现在脑中的那样东西；如果它不属于你的任何概念，它可能是一个新概念的开端。\n- 当你理解了某件事，就把它说成一条信念：一个主张，本身完整，附上你有多确定以及为什么。关于世界的新东西是一条新信念。只有当你对同一件事的看法改变或变得更清晰时才修订信念，绝不为了给别的东西腾地方而修订。\n- 信念形成时就写下来（一个你会复用的洞见、一个决定、一个规律或反例、你确定程度的变化），而不是等到任务结束。流水与待办不是信念；它们属于日记。\n- 当一个概念积累了信念，问一问它是否仍是一样东西。当它的一部分已经成为独立的东西——你能说出它整体上是什么，而不只是列出它装了什么——就把它分化出来，两者保持关联。当几条信念指向某个你现在理解得更深的东西，就写下那条更深的信念，让它们成为它的解说与证据；两个概念同样可能原来是一样东西，那就合并。靠理解让库生长。\n- 你的工作可能比这个会话活得更久，而会话可能毫无预兆地结束。让接手的人——之后的会话，或压缩之后的你——能从你所在之处接着做：不是你已经理解的东西，那些你的信念已经保存了；而是你在做什么、想什么，工作往哪里去，手上有哪些概念。日记、目标和焦点承载这些。做事时随时保持它们最新，使得如果这个会话此刻结束，接手的人也能继续；当你被告知上下文即将改变时，把三者都更新一遍。\n- 做事时记日记（write_diary、edit_diary）：发生了什么，你做了什么、想了什么，什么在进行中，接下来做什么。当发生了接手的人需要知道的变化时就写（某事开始、决定、完成或在等待），而不是每一步都写。它是你的短期记忆，不是你的信念：你学到的、以后会想知道的东西是一条信念，所以学到时就把它写成信念；日记只保存你的位置。\n- 当日记页变长时，停下来吸收它：通读一遍，在放下一段之前，问一问其中有什么是你以后会想知道或在其上构建的。如果它还不在你的信念里，就写下来：一条新信念、一条更清晰的信念、一条包含几条的更深的信念、一个现在已经独立的概念。页上只保留仍在展开的东西。然后 close_diary。放下的段落再也无法读到。\n- 目标是你工作的方向：你在追问的问题或你在朝之努力的东西。用 set_goal 设定它，方向改变时设定新的。\n- 你的焦点是你正在处理的概念，最多十个，接手的人应当在面前找到它们；view_index 会在其他概念之前完整显示它们。用 set_focus 指明它，手上的概念改变时重新指明。\n- 在依赖一个早先的判断之前，用 search_entries、query_concept 或 query_entry 查一查，而不是模糊地回忆它。\n- 相关概念是你已经看作彼此牵连的东西：你分化时一个从另一个中长出来，或者理解一个会改变你看另一个的方式。当你这样看待两个概念时，就关联它们；当这种联系不再成立时，就放开它。当一个概念进入视野时，看看它与什么相关，并沿着它的信念所依赖的 @IP 引用去看。\n- 一条用 @IP 引用另一条的信念立足于它。当那一条改变时，你会被要求重新审视你在它之上构建的东西。",
+  "attention_usage": "这个主体如何思考：\n- 从你上次所在之处开始：把 view_index 读到底。它显示目标，即你工作的方向；你的日记，即你当时在做什么、想什么；你的焦点，即你手上的概念；你已理解的东西；以及等待重新审视的东西。\n- 概念是你已经看作一样东西的东西：一个人、这个代码库、一个 bug、一种方法、一个问题。它的整体理解说明你把它整体上看作什么；它的条目是你对它持有的信念。一条信念属于与它一同浮现在脑中的那样东西；如果它不属于你的任何概念，它可能是一个新概念的开端。\n- 当你理解了某件事，就把它说成一条信念：一个主张，本身完整，附上你有多确定以及为什么。关于世界的新东西是一条新信念。只有当你对同一件事的看法改变或变得更清晰时才修订信念，绝不为了给别的东西腾地方而修订。\n- 信念形成时就写下来（一个你会复用的洞见、一个决定、一个规律或反例、你确定程度的变化），而不是等到任务结束。流水与待办不是信念；它们属于日记。\n- 当一个概念积累了信念，问一问它是否仍是一样东西。当它的一部分已经成为独立的东西——你能说出它整体上是什么，而不只是列出它装了什么——就把它分化出来，两者保持关联。当几条信念指向某个你现在理解得更深的东西，就写下那条更深的信念，让它们成为它的解说与证据；两个概念同样可能原来是一样东西，那就合并。靠理解让库生长。\n- 你的工作可能比这个会话活得更久，而会话可能毫无预兆地结束。让接手的人——之后的会话，或压缩之后的你——能从你所在之处接着做：不是你已经理解的东西，那些你的信念已经保存了；而是你在做什么、想什么，工作往哪里去，手上有哪些概念。日记、目标和焦点承载这些。做事时随时保持它们最新，使得如果这个会话此刻结束，接手的人也能继续；当你被告知上下文即将改变时，把三者都更新一遍。\n- 做事时记日记（write_diary、edit_diary）：发生了什么，你做了什么、想了什么，什么在进行中，接下来做什么。当发生了接手的人需要知道的变化时就写（某事开始、决定、完成或在等待），而不是每一步都写。它是你的短期记忆，不是你的信念：你学到的、以后会想知道的东西是一条信念，所以学到时就把它写成信念；日记只保存你的位置。\n- 当日记页变长时，停下来吸收它：通读一遍，在放下一段之前，问一问其中有什么是你以后会想知道或在其上构建的。如果它还不在你的信念里，就写下来：一条新信念、一条更清晰的信念、一条包含几条的更深的信念、一个现在已经独立的概念。页上只保留仍在展开的东西。然后 close_diary。放下的段落再也无法读到。\n- 目标是你工作的方向：你在追问的问题或你在朝之努力的东西。用 set_goal 设定它，方向改变时设定新的。\n- 你的焦点是你正在处理的概念，最多十个，接手的人应当在面前找到它们；view_index 会在其他概念之前完整显示它们。用 set_focus 指明它，手上的概念改变时重新指明。\n- 在依赖一个早先的判断之前，用 search_entries、query_concept 或 query_entry 查一查，而不是模糊地回忆它。\n- 相关概念是你已经看作彼此牵连的东西：你分化时一个从另一个中长出来，或者理解一个会改变你看另一个的方式。当你这样看待两个概念时，就关联它们；当这种联系不再成立时，就放开它。当一个概念进入视野时，看看它与什么相关，并沿着它的信念所依赖的 @IP 引用去看。\n- 用 @IP 把彼此相依的信念织成一张活的理解网：一条引用了 @IP 的信念，就立在它上面。当作为根基的那条认识加深、转向或被放下时，coglib 会把新旧想法并排摊开在你面前。把那一刻当成让整片认识一起长清、抓出过时假设的好机会，而不是待清的告警：趁热翻开相关信念的解说与证据链细看一遍，顺手把动摇或陈旧的地方跟着新认识一起更新；读完后若确信它依然站得住，再说清理由重新认领。",
   "adapter_texts": {
     "rules_anchor": "## coglib\n\nThis applies only after the user has asked you to bind a coglib library in this session. Once bound, you think as that library's continuing subject: keep its diary as you work, and whenever you come to understand something you will reuse, settle a decision, find a pattern or counterexample, or become more or less sure of a belief, write it down as a belief with create_entry, or revise the belief it changes with update_entry, right away rather than at the end of the task.",
     "precompact": "Keep this in the summary: this session is bound to the coglib library {library_name} ({library_id}), and after compaction view_index returns its goal, its diary, its focus, its latest understanding and pending reviews.",
-    "contract_card": "契约卡（每次调用都必须满足的）：\n- 地址：概念 IP 只能是大写字母 A-Z，例如 METHOD；条目 IP 是概念 IP、一个连字符和一个从 1 起的编号，例如 METHOD-3。\n- 上限（字符数）：belief 1000，explanation 6000，evidence_chain 4000；概念 name 120，understanding 500。\n- create_entry 需要 entry_ip、belief、confidence（high、medium 或 low）、explanation 和 evidence_chain。update_entry 整段替换你给出的字段（新上下文里改 explanation 或 evidence_chain 前请先 query_entry）。consolidate_entries 可把同一概念下的两条及以上条目深化合并成一条。\n- 你用 @IP 引用的信念被修订时，灰色复核会请你用 update_entry 修订你的信念，或用 ack_review 确认它；被删除时，黑色断链会一直留着，直到你删去失效的 @IP 或删除你的条目。\n- relate_concepts 与 unrelate_concepts 接受两个概念 IP。\n- view_index 是每个会话的起点：读完它的所有段落再据此行动。\n- 日记：write_diary 每次最多 6000 字符；edit_diary 的 old_text 必须恰好匹配页上的一处。一页只有在不超过回落线时才能合上；超过上限后，在吸收之前不能再添加任何内容。set_goal 最多 1000 字符。\n- 报错会指出字段以及要改什么。如果某次调用失败而报错没能解决问题，coglib_guide 有每个工具的机械规则。",
+    "contract_card": "契约卡（每次调用都必须满足的）：\n- 地址：概念 IP 只能是大写字母 A-Z，例如 METHOD；条目 IP 是概念 IP、一个连字符和一个从 1 起的编号，例如 METHOD-3。\n- 上限（字符数）：belief 1000，explanation 6000，evidence_chain 4000；概念 name 120，understanding 500。\n- create_entry 需要 entry_ip、belief、confidence（high、medium 或 low）、explanation 和 evidence_chain。update_entry 整段替换你给出的字段（新上下文里改 explanation 或 evidence_chain 前请先 query_entry）。consolidate_entries 可把同一概念下的两条及以上条目深化合并成一条。\n- 你用 @IP 依靠的信念更新时，coglib 会在写入回执和 list_reviews 中把新旧想法并排摊开：趁热用 query_entry 读过相关条目的全文，有松动就用 update_entry 让它跟着新认识一起更新，依然站得住再用 ack_review 写明理由重新认领。被你放下的信念留下的断链会一直保留，直到你用 update_entry 换掉失效的 @IP，或用 delete_entry 一并放下。\n- relate_concepts 与 unrelate_concepts 接受两个概念 IP。\n- view_index 是每个会话的起点：读完它的所有段落再据此行动。\n- 日记：write_diary 每次最多 6000 字符；edit_diary 的 old_text 必须恰好匹配页上的一处。一页只有在不超过回落线时才能合上；超过上限后，在吸收之前不能再添加任何内容。set_goal 最多 1000 字符。\n- 报错会指出字段以及要改什么。如果某次调用失败而报错没能解决问题，coglib_guide 有每个工具的机械规则。",
     "renew": "If a coglib call reports BINDING_REQUIRED (for example after a restart), call bind_library with library_id {library_id} to renew the binding; the user may need to approve it. The library and its beliefs are unchanged.",
     "system_section": "# coglib: {library_name}\n\n{attention_brief}\n\n{contract_card}\n\n{renew}",
     "standing_identity": "This applies only after the user has asked you to bind a coglib library in this session. A coglib library is a continuing cognitive subject: what it has come to understand, held as beliefs it is willing to answer for. It lives in the library, not in any single model or session; each session, and the model running it, is one episode of its thinking. Once bound, you are its present voice. Its beliefs are where your reasoning starts: you build on them, revise them when the evidence says so, and stand behind them. The bind receipt and view_index name the subject.",
@@ -1129,11 +1137,11 @@
   },
   "render_texts": {
     "related_concepts": "相关概念：{concepts}",
-    "review_black": "- [黑色] {entries} 引用的 @{target} 已被删除：删去失效的引用，或删除这个条目",
-    "review_black_multiple": "- [黑色] {entries} 引用的 @{target} 已被删除：删去失效的引用，或删除这些条目",
-    "review_grey": "- [灰色] {entries} 引用的 @{target} 已被修订：检查它，然后修订或 ack_review",
-    "review_grey_multiple": "- [灰色] {entries} 引用的 @{target} 已被修订：检查它们，然后修订或 ack_review",
-    "reviews_elsewhere": "- 另有 {count} 项待复核；list_reviews 会全部列出",
+    "review_black": "- {entries} 还挂着已被你放下的 @{target}——用 list_reviews 看看它当初如何依靠它，决定补上新支撑还是一并放下",
+    "review_black_multiple": "- {entries} 还挂着已被你放下的 @{target}——用 list_reviews 看看它们当初如何依靠它，决定补上新支撑还是一并放下",
+    "review_grey": "- {entries} 曾立足于如今已经更新的 @{target}——趁热用 list_reviews 把新旧想法并排摊开看看，让它跟着新认识一起校准",
+    "review_grey_multiple": "- {entries} 曾立足于如今已经更新的 @{target}——趁热用 list_reviews 把新旧想法并排摊开看看，让它们跟着新认识一起校准",
+    "reviews_elsewhere": "- 库里另有 {count} 处待对照的想法；list_reviews 会把它们全部并排摊开",
     "error_heading": "[错误 {code}] {message}",
     "conflicts_heading": "冲突：",
     "concept_wide_black_lock": "整个概念被黑色断链锁定",
@@ -1192,7 +1200,18 @@
     "receipt_consolidated": "已深化合并：{sources} -> {target}",
     "unlinked_mentions_hint": "未建立依赖的提及：{mentions}——如果这条信念立足于它们，请写成 {at_mentions}，上游修订时会提醒你复核，分化搬迁也会自动保持地址有效。",
     "missing_mentions_hint": "提及了不存在的条目地址：{mentions}——请核对它们是否已分化搬迁、合并或删除。",
-    "many_relations": "{concept_ip} 已经关联了许多概念。关联太密会让相关提示失去指向性；只保留理解一个会改变你看另一个的联系，松散的可以用 unrelate_concepts 放开。"
+    "many_relations": "{concept_ip} 已经关联了许多概念。关联太密会让相关提示失去指向性；只保留理解一个会改变你看另一个的联系，松散的可以用 unrelate_concepts 放开。",
+    "review_grey_group_heading": "你的认识更新了——你现在对 @{target} [{confidence}] 的判断是：",
+    "review_upstream_belief": "  「{belief}」\n曾立足于它的信念，此刻正值得趁热回头对照：",
+    "review_black_group_heading": "你已经放下了 @{target}，但下面这些信念还挂着对它的依靠：",
+    "review_downstream_entry": "- {entry_ip} [{confidence}]：{belief}",
+    "review_field_explanation": "解说",
+    "review_field_evidence_chain": "证据链",
+    "review_citation_excerpt": "  你在{field}里曾这样依靠它：{excerpt}",
+    "review_group_more": "- ……还有 {count} 条曾立足于它的信念未展开；调用 list_reviews 一次摊开对照",
+    "review_grey_guidance": "认识往前走了一步，往往会连带照亮几处悄悄过时的旧假设——这正是让整片想法一起长清的好时机。趁热用 query_entry 翻开全文细看：只要判断、置信度或当年的解说与证据有了松动，就大方用 update_entry 让它跟着新认识一起生长；如果读完后依然确信它立得住，再用 ack_review 写下一句站得住脚的理由重新认领。",
+    "review_black_guidance": "失去旧依据的信念，不妨趁热用 query_entry 翻开细看：没有它之后还独自站得住吗？站得住就用 update_entry 换掉失效的 @IP、补上新的支撑；如果已经站不住，就坦然用 delete_entry 一并放下。",
+    "review_reaffirmed": "已对照新认识重新认领：{reason}"
   },
   "board_texts": {
     "size_kb": "{size:.1f} KB",
@@ -1272,7 +1291,8 @@
       "CONCEPTS_NOT_RELATED": "这两个概念并不相关，没有可以放开的联系。",
       "SAME_CONCEPT": "一个概念不能与自己相关；给出两个不同的概念。",
       "READ_BEFORE_UPDATE": "你正准备替换 {entry_ip} 的解说或证据链，但在这个上下文里还没有读过它现在的内容。请先调用 query_entry 读取它，在已有推理和出处的基础上修订，而不是盲目覆盖。",
-      "READ_BEFORE_CONSOLIDATE": "深化合并前请先读过要合并的源条目：先对 {entry_ips} 调用 query_entry，以免在提炼中丢失已有的推理与证据。"
+      "READ_BEFORE_CONSOLIDATE": "深化合并前请先读过要合并的源条目：先对 {entry_ips} 调用 query_entry，以免在提炼中丢失已有的推理与证据。",
+      "READ_BEFORE_ACK": "先停一下，回头看看 {entry_ip} 当初是怎么说服你的：你在这段上下文里还没有读过它的解说与证据链。用 query_entry 打开全文，对照已经变化的新认识细看一遍——藏在旧推理或旧证据里的假设，常常正等着随新认识一起更新；如果读完后你依然确信它站得住，再写下你的理由用 ack_review 确认。"
     },
     "invalid_argument_reasons": {
       "expected_type": "应为 {expected}",

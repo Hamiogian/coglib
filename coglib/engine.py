@@ -2,6 +2,7 @@
 
 import base64
 from collections import Counter, defaultdict
+from functools import cache
 import hashlib
 import json
 from os.path import commonprefix
@@ -30,6 +31,7 @@ _CURSOR_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _CROCKFORD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", _CURSOR_ALPHABET)
 DEFAULT_PART_BYTES = 8192
 MIN_PART_BYTES = 2048
+WRITE_REVIEW_GROUP_LIMIT = 5
 
 ENTRY_ACTIONS = {
     "create_entry": "create", "update_entry": "update", "delete_entry": "delete",
@@ -204,8 +206,56 @@ def _advance_content(db: sqlite3.Connection, concept_ids) -> int:
     return revision
 
 
+def _citation_excerpts(text: str, target_ip: str) -> list[str]:
+    windows = []
+    for span in extract_references(text):
+        if span.target_ip != target_ip:
+            continue
+        start, end = max(0, span.start - 80), min(len(text), span.end + 80)
+        if (before := text.rfind("\n", start, span.start)) >= 0:
+            start = before + 1
+        if (after := text.find("\n", span.end, end)) >= 0:
+            end = after
+        if windows and start < windows[-1][1]:
+            windows[-1] = (windows[-1][0], max(end, windows[-1][1]))
+        elif len(windows) == 2:
+            break
+        else:
+            windows.append((start, end))
+    return [("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+            for start, end in windows]
+
+
+def _add_review_context(
+    db: sqlite3.Connection, reviews: list[dict], context_pairs: set[tuple[str, str]] | None,
+) -> None:
+    @cache
+    def entry(ip: str) -> sqlite3.Row:
+        return _entry(db, ip)
+
+    counts = Counter()
+    for review in reviews:
+        entry_ip, target_ip = review["entry_ip"], review["target_ip"]
+        if context_pairs is not None:
+            group = review["level"], target_ip
+            if (entry_ip, target_ip) not in context_pairs or counts[group] >= WRITE_REVIEW_GROUP_LIMIT:
+                continue
+            counts[group] += 1
+        downstream = entry(entry_ip)
+        upstream = entry(target_ip) if review["level"] == "grey" else None
+        review.update(
+            downstream_belief=downstream["belief"], downstream_confidence=downstream["confidence"],
+            upstream_belief=upstream["belief"] if upstream is not None else None,
+            upstream_confidence=upstream["confidence"] if upstream is not None else None,
+            citations=[{"field": field, "excerpt": excerpt}
+                       for field in ("explanation", "evidence_chain") if field in review["fields"]
+                       for excerpt in _citation_excerpts(downstream[field], target_ip)],
+        )
+
+
 def _reviews(
-    db: sqlite3.Connection, *, concept_id: str | None = None, entry_id: str | None = None
+    db: sqlite3.Connection, *, concept_id: str | None = None, entry_id: str | None = None,
+    include_context: bool = False, context_pairs: set[tuple[str, str]] | None = None,
 ) -> list[dict]:
     condition, params = "", ()
     if entry_id is not None:
@@ -221,7 +271,10 @@ def _reviews(
                 "event": row["event"], "level": row["level"],
             }
         grouped[key]["fields"].append(row["field"])
-    return list(grouped.values())
+    reviews = list(grouped.values())
+    if include_context:
+        _add_review_context(db, reviews, context_pairs)
+    return reviews
 
 
 def _entry_summary(row: sqlite3.Row, pending_entries: set[str]) -> dict:
@@ -519,17 +572,17 @@ def _delete_entries(db: sqlite3.Connection, entry_ids: set[str]) -> list[dict]:
     return affected
 
 
-def _ack_review(db: sqlite3.Connection, entry: sqlite3.Row, target_ip: str | None) -> None:
+def _ack_review_target(db: sqlite3.Connection, entry: sqlite3.Row, target_ip: str | None) -> str | None:
     entry_id = entry["object_id"]
     if target_ip is None:
-        changed = db.execute(
-            "DELETE FROM pending_reviews WHERE downstream_object_id = ? AND level = 'grey'", (entry_id,)
-        ).rowcount
-        if not changed:
+        pending = db.execute(
+            "SELECT 1 FROM pending_reviews WHERE downstream_object_id = ? AND level = 'grey' LIMIT 1", (entry_id,)
+        ).fetchone()
+        if pending is None:
             raise error(codes.REVIEW_NOT_FOUND, entry_ip=entry["entry_ip"])
-        return
+        return None
 
-    rows = db.execute(
+    row = db.execute(
         _ENTRY_ADDRESSES + """
         SELECT p.upstream_object_id, p.level FROM pending_reviews p
         LEFT JOIN addressed upstream ON upstream.object_id = p.upstream_object_id
@@ -538,14 +591,11 @@ def _ack_review(db: sqlite3.Connection, entry: sqlite3.Row, target_ip: str | Non
         """,
         (entry_id, target_ip),
     ).fetchone()
-    if rows is None:
+    if row is None:
         raise error(codes.REVIEW_NOT_FOUND, entry_ip=entry["entry_ip"], target_ip=target_ip)
-    if rows["level"] == "black":
+    if row["level"] == "black":
         raise error(codes.CANNOT_ACK_BLACK_LINK, entry_ip=entry["entry_ip"], target_ip=target_ip)
-    db.execute(
-        "DELETE FROM pending_reviews WHERE downstream_object_id = ? AND upstream_object_id = ?",
-        (entry_id, rows["upstream_object_id"]),
-    )
+    return row["upstream_object_id"]
 
 
 def _insert_concept(db: sqlite3.Connection, concept_ip: str, name: str, understanding: str) -> str:
@@ -861,7 +911,7 @@ class LibraryEngine:
         """List every pending review without changing library usage or content state."""
         validate_tool_args("list_reviews", {})
         with transaction(self.db_path) as db:
-            return {"pending_reviews": _reviews(db)}
+            return {"pending_reviews": _reviews(db, include_context=True)}
 
     def query_concept(self, concept_ip: str) -> dict:
         validate_tool_args("query_concept", {"concept_ip": concept_ip})
@@ -939,16 +989,23 @@ class LibraryEngine:
         validate_non_blank_text(actor, "actor")
         with transaction(self.db_path, write=True) as db:
             receipt = request_receipt(db, tool, args)
+            affected_pairs = set()
             if receipt is None:
                 receipt = self._apply_write(db, tool, args, actor)
                 record_request(db, tool, args, receipt)
+                affected_pairs = {
+                    (item["entry_ip"], item["target_ip"])
+                    for item in receipt.get("affected_references", []) if item["review_level"] is not None
+                }
             if tool in CONCEPT_ACTIONS:
                 subject_field = "entry_ip" if tool == "move_entry" else "concept_ip"
                 receipt.setdefault(subject_field, args[subject_field])
             elif tool == "set_focus":
                 # Keep the focus out of the audit history. Identical retries supply the original list.
                 receipt["concept_ips"] = args["concept_ips"]
-            if tool not in BOARD_WRITES and (reminder := _reviews(db)):
+            if tool not in BOARD_WRITES and (reminder := _reviews(
+                db, include_context=bool(affected_pairs), context_pairs=affected_pairs,
+            )):
                 receipt["pending_reviews_reminder"] = reminder
             return receipt
 
@@ -1209,7 +1266,15 @@ class LibraryEngine:
             result["concepts"] = _concept_views(db, [concept_id], with_entry_count=True)
             return result, True
         if action == "ack_review":
-            _ack_review(db, entry, args.get("target_ip"))
+            upstream_id = _ack_review_target(db, entry, args.get("target_ip"))
+            if seen_entry_ids is not None and entry_id not in seen_entry_ids:
+                raise error(codes.READ_BEFORE_ACK, entry_ip=entry_ip)
+            db.execute(
+                """DELETE FROM pending_reviews WHERE downstream_object_id = ? AND level = 'grey'
+                   AND (? IS NULL OR upstream_object_id = ?)""",
+                (entry_id, upstream_id, upstream_id),
+            )
+            result["reason"] = args["reason"].strip()
             return result, True
 
         if seen_entry_ids is not None and ("explanation" in args or "evidence_chain" in args) and entry_id not in seen_entry_ids:

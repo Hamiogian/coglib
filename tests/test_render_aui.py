@@ -19,11 +19,8 @@ GREY = {
     "entry_ip": "A-1", "fields": ["evidence_chain"], "target_ip": "NEW-1",
     "event": "updated", "level": "grey",
 }
-BLACK_LINE = (
-    "- [black] A-1 references @OLD-1, which was deleted: "
-    "remove the dead reference or delete the entry"
-)
-GREY_LINE = "- [grey] A-1 references @NEW-1, which was revised: check it, then update or ack_review"
+BLACK_LINE = RENDER_TEXTS["review_black"].format(entries="A-1", target="OLD-1")
+GREY_LINE = RENDER_TEXTS["review_grey"].format(entries="A-1", target="NEW-1")
 BLACK_ALERT = f'<coglib:review_alert black="1" grey="0">\n{BLACK_LINE}\n</coglib:review_alert>'
 RELATED = [{"concept_ip": "B", "name": "样本"}, {"concept_ip": "Z", "name": "Other"}]
 
@@ -47,19 +44,22 @@ class RenderTests(unittest.TestCase):
                 ("F-6", ["explanation"], "X-1", "deleted", "black"),
             )
         ]
-        rendered = render_tool_result("list_reviews", {"pending_reviews": reviews})
-        self.assertTrue(rendered.endswith(dedent("""            <coglib:review_alert black="2" grey="4">
-            - [black] B-2, F-6 reference @X-1, which was deleted: remove the dead reference or delete the entries
-            - [grey] B-2, C-3, D-4 reference @A-1, which was revised: check them, then update or ack_review
-            - [grey] E-5 references @Z-9, which was revised: check it, then update or ack_review
-            </coglib:review_alert>""")), rendered)
-        self.assertEqual(rendered.count("then update or ack_review"), 2)
+        rendered = render._render_review_alert(reviews)
+        self.assertEqual(rendered, "\n".join([
+            '<coglib:review_alert black="2" grey="4">',
+            RENDER_TEXTS["review_black_multiple"].format(entries="B-2, F-6", target="X-1"),
+            RENDER_TEXTS["review_grey_multiple"].format(entries="B-2, C-3, D-4", target="A-1"),
+            RENDER_TEXTS["review_grey"].format(entries="E-5", target="Z-9"),
+            "</coglib:review_alert>",
+        ]))
 
     def test_list_reviews_empty_and_write_alerts_are_scoped_with_total_counts(self):
         self.assertEqual(render_tool_result("list_reviews", {"pending_reviews": []}), "No pending reviews.")
         all_reviews = [BLACK, GREY,
                        {"entry_ip": "Z-2", "target_ip": "OLD-1", "fields": ["belief"],
-                        "event": "deleted", "level": "black"}]
+                        "event": "deleted", "level": "black", "downstream_belief": "See @OLD-1.",
+                        "downstream_confidence": "medium", "upstream_belief": None,
+                        "upstream_confidence": None, "citations": []}]
         receipt = {
             "entry_ip": "A-1", "revision": 2,
             "concepts": [{"concept_ip": "A", "name": "A"}],
@@ -68,10 +68,15 @@ class RenderTests(unittest.TestCase):
             "pending_reviews_reminder": all_reviews,
         }
         rendered = render_tool_result("update_entry", receipt)
-        self.assertTrue(rendered.endswith(dedent("""\
+        self.assertTrue(rendered.endswith(dedent(f"""\
             <coglib:review_alert black="2" grey="1">
-            - [black] A-1, Z-2 reference @OLD-1, which was deleted: remove the dead reference or delete the entries
-            - [grey] A-1 references @NEW-1, which was revised: check it, then update or ack_review
+            {RENDER_TEXTS["review_black_group_heading"].format(target="OLD-1")}
+            - Z-2 [medium]: See @OLD-1.
+
+            {BLACK_LINE}
+            {GREY_LINE}
+
+            {RENDER_TEXTS["review_black_guidance"]}
             </coglib:review_alert>""")), rendered)
 
         hidden = render_tool_result("ack_review", {
@@ -80,7 +85,7 @@ class RenderTests(unittest.TestCase):
         })
         self.assertTrue(hidden.endswith(
             '<coglib:review_alert black="2" grey="1">\n'
-            '- 3 pending elsewhere; list_reviews shows them all\n</coglib:review_alert>'
+            + RENDER_TEXTS["reviews_elsewhere"].format(count=3) + '\n</coglib:review_alert>'
         ), hidden)
 
     def test_write_receipt_alert_shows_focal_reviews_and_counts_only_hidden_items(self):
@@ -96,8 +101,8 @@ class RenderTests(unittest.TestCase):
         })
         self.assertTrue(rendered.endswith(
             '<coglib:review_alert black="0" grey="3">\n'
-            '- [grey] B-2 references @Y-1, which was revised: check it, then update or ack_review\n'
-            '- 2 pending elsewhere; list_reviews shows them all\n</coglib:review_alert>'
+            + RENDER_TEXTS["review_grey"].format(entries="B-2", target="Y-1") + '\n'
+            + RENDER_TEXTS["reviews_elsewhere"].format(count=2) + '\n</coglib:review_alert>'
         ), rendered)
 
     def assert_render(self, name, payload, expected, *, is_error=False):
@@ -421,6 +426,10 @@ class RenderTests(unittest.TestCase):
     def test_entry_receipts_omit_empty_fields_and_clean_review_alert(self):
         self.assert_render("ack_review", {"entry_ip": "A-1", "status": "ack_review", "revision": 3},
                            "ack_review A-1 done (revision r3)")
+        self.assert_render("ack_review", {"entry_ip": "A-1", "status": "ack_review", "revision": 3,
+                                         "reason": "The evidence still supports this."},
+                           "ack_review A-1 done (revision r3)\n"
+                           + RENDER_TEXTS["review_reaffirmed"].format(reason="The evidence still supports this."))
         self.assert_render("delete_entry", {
             "entry_ip": "A-1", "status": "delete", "revision": 4, "affected_references": [],
             "concepts": [{"concept_ip": "A", "name": "Method", "entry_count": 0, "related_concepts": []}], "pending_reviews_reminder": [],
@@ -521,7 +530,7 @@ class RenderTests(unittest.TestCase):
             lost related concepts: C (Cousin)
 
             """) + '<coglib:review_alert black="1" grey="0">\n'
-            '- 1 pending elsewhere; list_reviews shows them all\n</coglib:review_alert>')
+            + RENDER_TEXTS["reviews_elsewhere"].format(count=1) + '\n</coglib:review_alert>')
         self.assert_render("delete_concept", {"action": "delete", "revision": 2, "concept_ip": "A", "affected_references": [],
                                               "lost_related_concepts": []},
                            "delete_concept A done (revision r2)")

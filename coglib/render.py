@@ -4,7 +4,7 @@ import json
 import re
 
 from .contract import BOARD_TEXTS, RENDER_TEXTS, REQUIREMENTS, format_kb
-from .engine import BOARD_WRITES, CONCEPT_ACTIONS, DEFAULT_PART_BYTES, ENTRY_ACTIONS
+from .engine import BOARD_WRITES, CONCEPT_ACTIONS, DEFAULT_PART_BYTES, ENTRY_ACTIONS, WRITE_REVIEW_GROUP_LIMIT
 
 
 def _attr(value: str) -> str:
@@ -30,30 +30,91 @@ def _related_line(related: list[dict] | None) -> str | None:
     return RENDER_TEXTS["related_concepts"].format(concepts=names)
 
 
-def _group_by_target(items: list[dict], level_key: str) -> list[tuple[str, str, list[str]]]:
+def _group_by_target(items: list[dict], level_key: str) -> list[tuple[str, str, list[dict]]]:
     """Group downstream entries by (level, referenced entry): black before grey, then by target address."""
-    groups: dict[tuple[str, str], list[str]] = {}
+    groups: dict[tuple[str, str], dict[str, dict]] = {}
     for item in items:
-        entries = groups.setdefault((item[level_key], item["target_ip"]), [])
-        if item["entry_ip"] not in entries:
-            entries.append(item["entry_ip"])
+        entries = groups.setdefault((item[level_key], item["target_ip"]), {})
+        entries.setdefault(item["entry_ip"], item)
     order = sorted(groups, key=lambda key: (key[0] != "black", key[1]))
-    return [(level, target, sorted(groups[level, target])) for level, target in order]
+    return [(level, target, sorted(groups[level, target].values(), key=lambda item: item["entry_ip"]))
+            for level, target in order]
 
 
-def _render_review_alert(reviews: list[dict]) -> str:
+def _append_review_context(lines: list[str], level: str, target: str, reviews: list[dict], more: int) -> None:
+    if len(lines) > 1 and lines[-1] != "":
+        lines.append("")
+    if level == "black":
+        lines.append(RENDER_TEXTS["review_black_group_heading"].format(target=target))
+    else:
+        lines.append(RENDER_TEXTS["review_grey_group_heading"].format(
+            target=target, confidence=reviews[0]["upstream_confidence"],
+        ))
+        lines.append(RENDER_TEXTS["review_upstream_belief"].format(target=target, belief=reviews[0]["upstream_belief"]))
+    for review in reviews:
+        lines.append(RENDER_TEXTS["review_downstream_entry"].format(
+            entry_ip=review["entry_ip"], confidence=review["downstream_confidence"], belief=review["downstream_belief"],
+        ))
+        for citation in review["citations"]:
+            field_label = RENDER_TEXTS.get(f"review_field_{citation['field']}", citation["field"])
+            lines.append(RENDER_TEXTS["review_citation_excerpt"].format(field=field_label, excerpt=citation["excerpt"]))
+    if more:
+        lines.append(RENDER_TEXTS["review_group_more"].format(count=more))
+
+
+def _review_alert(
+    reviews: list[dict], shown: list[dict], *, affected_pairs: set[tuple[str, str]] | None = None,
+) -> str:
     if not reviews:
         return ""
     black = sum(1 for review in reviews if review.get("level") == "black")
     grey = len(reviews) - black
     lines = [f'<coglib:review_alert black="{black}" grey="{grey}">']
-    # One line per referenced entry and level: the instruction is said once for everything it applies to.
-    for level, target, entries in _group_by_target(reviews, "level"):
-        color = "black" if level == "black" else "grey"
-        key = f"review_{color}" + ("_multiple" if len(entries) > 1 else "")
-        lines.append(RENDER_TEXTS[key].format(entries=", ".join(entries), target=target))
+    expanded_levels = set()
+    after_expanded = False
+    for level, target, group in _group_by_target(shown, "level"):
+        affected, compact = [], []
+        for review in group:
+            if affected_pairs is None or (review["entry_ip"], target) in affected_pairs:
+                affected.append(review)
+            else:
+                compact.append(review)
+        expanded = [review for review in affected if "downstream_belief" in review]
+        if expanded:
+            if affected_pairs is not None:
+                expanded = expanded[:WRITE_REVIEW_GROUP_LIMIT]
+            _append_review_context(lines, level, target, expanded, len(affected) - len(expanded))
+            expanded_levels.add(level)
+            after_expanded = True
+        else:
+            compact = group
+        if compact:
+            if after_expanded and lines[-1] != "":
+                lines.append("")
+                after_expanded = False
+            key = f"review_{level}" + ("_multiple" if len(compact) > 1 else "")
+            lines.append(RENDER_TEXTS[key].format(entries=", ".join(review["entry_ip"] for review in compact),
+                                                  target=target))
+    if hidden := len(reviews) - len(shown):
+        if after_expanded and lines[-1] != "":
+            lines.append("")
+            after_expanded = False
+        lines.append(RENDER_TEXTS["reviews_elsewhere"].format(count=hidden))
+    if expanded_levels:
+        if lines[-1] != "":
+            lines.append("")
+        lines.extend(RENDER_TEXTS[f"review_{level}_guidance"] for level in ("black", "grey") if level in expanded_levels)
     lines.append("</coglib:review_alert>")
     return "\n".join(lines)
+
+
+def _render_list_reviews(result: dict) -> str:
+    reviews = result.get("pending_reviews") or []
+    return _review_alert(reviews, reviews) or RENDER_TEXTS["no_reviews"]
+
+
+def _render_review_alert(reviews: list[dict]) -> str:
+    return _review_alert(reviews, reviews, affected_pairs=set())
 
 
 def _with_review_alert(text: str, reviews: list[dict] | None) -> str:
@@ -67,7 +128,7 @@ def _write_review_alert(result: dict) -> str:
         return ""
     affected_pairs = {
         (item["entry_ip"], item["target_ip"])
-        for item in result.get("affected_references", [])
+        for item in result.get("affected_references", []) if item.get("review_level") is not None
     }
     if "concepts" in result:
         focal_concepts = {concept["concept_ip"] for concept in result.get("concepts") or []}
@@ -80,17 +141,7 @@ def _write_review_alert(result: dict) -> str:
         if (review["entry_ip"], review["target_ip"]) in affected_pairs
         or review["entry_ip"].rsplit("-", 1)[0] in focal_concepts
     ]
-    black = sum(1 for review in reviews if review.get("level") == "black")
-    grey = len(reviews) - black
-    lines = [f'<coglib:review_alert black="{black}" grey="{grey}">']
-    alert = _render_review_alert(shown)
-    if alert:
-        lines.extend(alert.splitlines()[1:-1])
-    hidden = len(reviews) - len(shown)
-    if hidden:
-        lines.append(RENDER_TEXTS["reviews_elsewhere"].format(count=hidden))
-    lines.append("</coglib:review_alert>")
-    return "\n".join(lines)
+    return _review_alert(reviews, shown, affected_pairs=affected_pairs)
 
 
 def _with_write_review_alert(text: str, result: dict) -> str:
@@ -444,7 +495,8 @@ def _append_affected_references(lines: list[str], result: dict) -> None:
     if affected := [item for item in result.get("affected_references", []) if item.get("review_level") is None]:
         lines.append(RENDER_TEXTS["affected_entries_heading"])
         for _, target, entries in _group_by_target(affected, "review_level"):
-            lines.append(RENDER_TEXTS["affected_entry"].format(entries=", ".join(entries), target=target))
+            lines.append(RENDER_TEXTS["affected_entry"].format(entries=", ".join(item["entry_ip"] for item in entries),
+                                                                target=target))
 
 
 def _append_rewritten_references(lines: list[str], result: dict) -> None:
@@ -459,6 +511,8 @@ def _append_rewritten_references(lines: list[str], result: dict) -> None:
 
 def _render_entry_receipt(tool_name: str, result: dict) -> str:
     lines = [RENDER_TEXTS["write_done"].format(tool=tool_name, subject=result["entry_ip"], revision=result["revision"])]
+    if tool_name == "ack_review" and result.get("reason"):
+        lines.append(RENDER_TEXTS["review_reaffirmed"].format(reason=result["reason"]))
     if consolidated := result.get("consolidated_entry_ips"):
         lines.append(RENDER_TEXTS["receipt_consolidated"].format(
             sources=", ".join(consolidated), target=result["entry_ip"],
@@ -518,7 +572,7 @@ def _render_concept_receipt(tool_name: str, result: dict) -> str:
 
 
 _RENDERERS = {
-    "list_reviews": lambda result: _render_review_alert(result.get("pending_reviews") or []) or RENDER_TEXTS["no_reviews"],
+    "list_reviews": _render_list_reviews,
     "view_index": _render_view_index,
     "read_diary": _render_read_diary,
     "query_concept": _render_query_concept,
