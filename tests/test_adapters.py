@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 from io import StringIO
 import json
+import os
 import shlex
 import subprocess
 import tomllib
@@ -74,6 +75,11 @@ class BindResultTests(unittest.TestCase):
 class AdapterHookTests(IsolatedTestCase):
     def setUp(self):
         super().setUp()
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name in ("WARN_TOKENS", "REPEAT_DELTA_TOKENS", "COMPACT_MIN_PREV_TOKENS", "COMPACT_DROP_RATIO"):
+            os.environ.pop(f"COGLIB_AGY_{name}", None)
         brief_provider = patch.object(adapter, "get_brief", side_effect=self.brief)
         list_provider = patch.object(adapter, "list_libraries", return_value=[])
         self.get_brief = brief_provider.start()
@@ -168,13 +174,41 @@ class AdapterHookTests(IsolatedTestCase):
         self.assertEqual(adapter.lookup_binding(self.workspace, "claude-code", "session-1")["library_id"],
                          LIBRARY_ID)
 
-    def agy_hook(self, args=None, conversation="conversation-1", **payload):
-        command = "pre-invocation" if args is None else "post-tool-use"
+    def agy_hook(self, args=None, conversation="conversation-1", *, command=None, **payload):
+        command = command or ("pre-invocation" if args is None else "post-tool-use")
         if args is not None:
             payload.setdefault("toolCall", {"name": "coglib_coglib/bind_library", "args": args})
         return json.loads(self.run_hook("agy", command, {
             "conversationId": conversation, "transcriptPath": str(self.workspace / "missing-transcript"), **payload,
         }))
+
+    def agy_stop(self, **payload):
+        return self.agy_hook(command="stop", **({"terminationReason": "NO_TOOL_CALL"} | payload))
+
+    def agy_messages(self, **payload):
+        output = self.agy_hook(**payload)
+        return [step["systemMessage"]["systemMessage"] for step in output.get("injectSteps", [])]
+
+    def agy_record(self, conversation="conversation-1"):
+        return adapter.lookup_binding(self.workspace, "agy", conversation)
+
+    def bind_agy(self, conversation="conversation-1"):
+        self.list_libraries.return_value = [self.library()]
+        self.assertEqual(self.agy_hook({"library_id": LIBRARY_ID}, conversation), {})
+        self.assertEqual(self.agy_messages(conversation=conversation), [SECTION])
+
+    def agy_transcript(self, *records, filename="transcript.jsonl"):
+        path = self.workspace / filename
+        path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+        return str(path)
+
+    @staticmethod
+    def planner(step, input_tokens=None, **fields):
+        return {"type": "PLANNER_RESPONSE", "step_index": step, "input_tokens": input_tokens, **fields}
+
+    @staticmethod
+    def agy_text(template, **fields):
+        return ADAPTER_TEXTS[template].format(**({"library_name": NAME, "library_id": LIBRARY_ID} | fields))
 
     @staticmethod
     def library(library_id=LIBRARY_ID, *, created_at="2026-11-28T00:00:00Z", status="bound", liveness="online"):
@@ -240,11 +274,249 @@ class AdapterHookTests(IsolatedTestCase):
         self.assertEqual(self.agy_hook(), {})
         self.list_libraries.assert_not_called()
 
+    def test_agy_never_scans_a_transcript_without_a_session_record(self):
+        transcript = self.agy_transcript(self.planner(1, 425000))
+        with patch.object(adapter, "_planner_responses") as scan:
+            self.assertEqual(self.agy_hook(transcriptPath=transcript), {})
+            self.assertEqual(self.agy_stop(transcriptPath=transcript), {})
+            self.assertEqual(self.agy_hook({"library_id": LIBRARY_ID}, conversation="other"), {})
+            self.assertEqual(self.agy_hook(transcriptPath=transcript), {})
+            self.assertEqual(self.agy_stop(transcriptPath=transcript), {})
+        scan.assert_not_called()
+        self.list_libraries.assert_not_called()
+        self.get_brief.assert_not_called()
+
+    def test_agy_warns_after_ttl_repeats_at_25k_and_continues_stop_once(self):
+        with patch.object(adapter.time, "time", return_value=100):
+            self.bind_agy()
+        with patch.object(adapter.time, "time", return_value=100 + adapter._AGY_TTL + 1):
+            for step, tokens, warns in (
+                (1, 399999, False), (2, 400000, True), (3, 424999, False), (4, 425000, True),
+            ):
+                with self.subTest(tokens=tokens):
+                    transcript = self.agy_transcript(
+                        self.planner(step, input_tokens=str(tokens - 20000), cache_read_tokens=20000),
+                        {"type": "OTHER", "input_tokens": 900000},
+                        self.planner(step + 1, cache_read_tokens=None),
+                    )
+                    warning = self.agy_text("context_budget", current_tokens=tokens, warn_tokens=400000)
+                    self.assertEqual(self.agy_messages(transcriptPath=transcript), [warning] if warns else [])
+                    if warns:
+                        for text in ("/compact", NAME, LIBRARY_ID):
+                            self.assertIn(text, warning)
+            record = self.agy_record()
+            self.assertEqual((record["bound_library_id"], record["bound_library_name"]), (LIBRARY_ID, NAME))
+            self.assertEqual(record["context_guard"], {
+                "last_warned_tokens": 425000, "warned_step": 4, "warned_mtime": 0.0,
+                "needs_coglib_update": True, "last_observed_tokens": 425000, "last_observed_step": 4,
+            })
+            reason = self.agy_text("context_budget_stop", current_tokens=425000, warn_tokens=400000)
+            self.assertEqual(self.agy_stop(transcriptPath=transcript), {"decision": "continue", "reason": reason})
+            self.assertFalse(self.agy_record()["context_guard"]["needs_coglib_update"])
+            self.assertEqual(self.agy_stop(transcriptPath=transcript), {})
+            self.assertEqual(self.agy_messages(transcriptPath=transcript), [])
+        self.list_libraries.assert_called_once_with(self.workspace)
+        self.get_brief.assert_called_once_with(self.workspace, LIBRARY_ID)
+
+    def test_agy_ignores_ineligible_stops_without_consuming_the_warning(self):
+        self.bind_agy()
+        transcript = self.agy_transcript(self.planner(1, 410000))
+        self.assertTrue(self.agy_messages(transcriptPath=transcript))
+        with patch.object(adapter, "_agy_maintenance_done") as maintenance:
+            for payload in (
+                {"continuationActive": True}, {"terminationReason": "USER_CANCELED"},
+                {"terminationReason": "ERROR"}, {"error": "request failed"},
+            ):
+                with self.subTest(payload=payload):
+                    self.assertEqual(self.agy_stop(transcriptPath=transcript, **payload), {})
+                    self.assertTrue(self.agy_record()["context_guard"]["needs_coglib_update"])
+        maintenance.assert_not_called()
+        self.assertEqual(self.agy_stop(transcriptPath=transcript)["decision"], "continue")
+
+    def test_agy_allows_stop_after_library_db_or_wal_changes(self):
+        libraries = self.workspace / ".coglib" / "libraries"
+        libraries.mkdir(parents=True)
+        transcript = self.agy_transcript(self.planner(1, 410000))
+        for stamp, suffix in enumerate((".db", ".db-wal"), start=100):
+            with self.subTest(suffix=suffix):
+                library_file = libraries / f"{LIBRARY_ID}{suffix}"
+                library_file.touch()
+                os.utime(library_file, (stamp, stamp))
+                self.bind_agy(conversation=suffix)
+                self.assertTrue(self.agy_messages(conversation=suffix, transcriptPath=transcript))
+                self.assertEqual(self.agy_record(suffix)["context_guard"]["warned_mtime"], stamp)
+                os.utime(library_file, (stamp + 1, stamp + 1))
+                self.assertEqual(self.agy_stop(conversation=suffix, transcriptPath=transcript), {})
+                self.assertFalse(self.agy_record(suffix)["context_guard"]["needs_coglib_update"])
+
+    def test_agy_maintenance_tool_calls_clear_the_guard_only_after_the_warned_step(self):
+        for command, call in (
+            ("stop", {"name": "coglib_coglib/view_index"}),
+            ("pre-invocation", {"name": "call_mcp_tool", "args": {"server": "coglib_coglib", "tool": "write_diary"}}),
+        ):
+            with self.subTest(command=command):
+                self.bind_agy(conversation=command)
+                warning_step = self.planner(5, 410000, tool_calls=[call])
+                transcript = self.agy_transcript(warning_step)
+                self.assertTrue(self.agy_messages(conversation=command, transcriptPath=transcript))
+                later_steps = [
+                    self.planner(6, tool_calls=[{"name": "other/view_index"}]),
+                    self.planner(7, tool_calls=[{"name": "coglib_coglib/query_entry"}]),
+                ]
+                self.agy_transcript(warning_step, *later_steps)
+                self.assertEqual(self.agy_messages(conversation=command, transcriptPath=transcript), [])
+                self.assertTrue(self.agy_record(command)["context_guard"]["needs_coglib_update"])
+                self.agy_transcript(warning_step, *later_steps, self.planner(8, tool_calls=[call]))
+                self.assertEqual(self.agy_hook(
+                    command=command, conversation=command, transcriptPath=transcript, terminationReason="NO_TOOL_CALL",
+                ), {})
+                self.assertFalse(self.agy_record(command)["context_guard"]["needs_coglib_update"])
+                self.assertEqual(self.agy_stop(conversation=command, transcriptPath=transcript), {})
+
+    def test_agy_recovers_after_compaction_once_per_step_and_can_warn_again(self):
+        self.bind_agy()
+        transcript = self.agy_transcript(self.planner(1, 410000))
+        self.assertTrue(self.agy_messages(transcriptPath=transcript))
+        self.get_brief.side_effect = None
+        self.get_brief.return_value = self.brief(self.workspace, LIBRARY_ID) | {"library_name": "Renamed"}
+        self.agy_transcript(self.planner(2, cache_read_tokens=50000))
+        recovery = self.agy_text(
+            "compaction_recovery", prev_tokens=410000, current_tokens=50000, library_name="Renamed",
+        )
+        self.assertEqual(self.agy_messages(transcriptPath=transcript), [SECTION, recovery])
+        record = self.agy_record()
+        self.assertEqual(record["bound_library_name"], "Renamed")
+        self.assertEqual(record["context_guard"], {
+            "last_warned_tokens": 0, "warned_step": 1, "warned_mtime": 0.0, "needs_coglib_update": False,
+            "last_recovery_step": 2, "last_observed_tokens": 50000, "last_observed_step": 2,
+        })
+        self.assertEqual(self.agy_stop(transcriptPath=transcript), {})
+        self.assertEqual(self.agy_messages(transcriptPath=transcript), [])
+        self.agy_transcript(self.planner(2, 90000))
+        self.assertEqual(self.agy_messages(transcriptPath=transcript), [])
+        self.agy_transcript(self.planner(2, 50000))
+        self.assertEqual(self.agy_messages(transcriptPath=transcript), [])
+        self.agy_transcript(self.planner(3, 400000))
+        self.assertEqual(self.agy_messages(transcriptPath=transcript), [self.agy_text(
+            "context_budget", current_tokens=400000, warn_tokens=400000, library_name="Renamed",
+        )])
+        self.assertEqual(self.get_brief.call_count, 2)
+
+    def test_agy_compaction_does_not_duplicate_the_section_when_confirming_a_bind(self):
+        self.bind_agy()
+        transcript = self.agy_transcript(self.planner(1, 410000))
+        self.assertTrue(self.agy_messages(transcriptPath=transcript))
+        self.assertEqual(self.agy_hook({"library_id": LIBRARY_ID}), {})
+        self.agy_transcript(self.planner(2, 50000))
+        recovery = self.agy_text("compaction_recovery", prev_tokens=410000, current_tokens=50000)
+        self.assertEqual(self.agy_messages(transcriptPath=transcript), [SECTION, recovery])
+        self.assertEqual(self.get_brief.call_count, 2)
+
+    def test_agy_stale_rebind_preserves_the_existing_library_and_guard(self):
+        self.bind_agy()
+        transcript = self.agy_transcript(self.planner(1, 410000))
+        self.assertTrue(self.agy_messages(transcriptPath=transcript))
+        existing = self.agy_record()
+        with patch.object(adapter.time, "time", return_value=100):
+            self.assertEqual(self.agy_hook({"library_id": "L-OTHER"}), {})
+        pending = existing | {"args": {"library_id": "L-OTHER"}, "recorded_at": 100, "injected": False}
+        self.assertEqual(self.agy_record(), pending)
+        with patch.object(adapter.time, "time", return_value=100 + adapter._AGY_TTL + 1):
+            self.assertEqual(self.agy_hook(transcriptPath=transcript), {})
+        self.assertEqual(self.agy_record(), pending | {"injected": True})
+        self.assertEqual(self.agy_stop(transcriptPath=transcript)["decision"], "continue")
+        self.list_libraries.assert_called_once_with(self.workspace)
+
+    def test_agy_upgrades_legacy_injected_records_by_id_or_latest_name(self):
+        latest = self.library("L-NEW", created_at="2026-11-28T01:00:00Z", liveness="offline")
+        self.list_libraries.return_value = [self.library(), latest]
+        transcript = self.agy_transcript(self.planner(1, 400000))
+        for args, library_id in (({"library_id": LIBRARY_ID}, LIBRARY_ID), ({"name": NAME}, "L-NEW")):
+            with self.subTest(args=args):
+                path = adapter._session_path(self.workspace, "agy", library_id)
+                adapter._write_record(path, {"injected": True, "recorded_at": 100, "args": args})
+                warning = self.agy_text("context_budget", current_tokens=400000, warn_tokens=400000, library_id=library_id)
+                self.assertEqual(self.agy_messages(conversation=library_id, transcriptPath=transcript), [warning])
+                self.assertEqual(self.agy_messages(conversation=library_id, transcriptPath=transcript), [])
+                record = self.agy_record(library_id)
+                self.assertEqual((record["bound_library_id"], record["bound_library_name"]), (library_id, NAME))
+        self.assertEqual(self.list_libraries.call_count, 2)
+        self.get_brief.assert_not_called()
+
+    def test_agy_prefers_compact_sibling_for_tokens_and_maintenance(self):
+        self.bind_agy()
+        full = self.agy_transcript(self.planner(1, 500000), filename="transcript_full.jsonl")
+        self.assertEqual(adapter._latest_planner_tokens(full), (500000, 1))
+        self.agy_transcript(self.planner(2, 399999))
+        self.assertEqual(self.agy_messages(transcriptPath=full), [])
+        self.agy_transcript(self.planner(3, 400000))
+        self.assertEqual(self.agy_messages(transcriptPath=full), [self.agy_text(
+            "context_budget", current_tokens=400000, warn_tokens=400000,
+        )])
+        self.agy_transcript(self.planner(3, 400000), self.planner(4, tool_calls=[{"name": "coglib/view_index"}]))
+        self.assertEqual(self.agy_stop(transcriptPath=full), {})
+        self.assertFalse(self.agy_record()["context_guard"]["needs_coglib_update"])
+        compact_path = self.workspace / "transcript.jsonl"
+        compact_path.unlink()
+        compact_path.mkdir()
+        self.assertEqual(adapter._latest_planner_tokens(full), (500000, 1))
+
+    def test_agy_threshold_overrides_and_invalid_values(self):
+        self.bind_agy()
+        with patch.dict(os.environ, {
+            "COGLIB_AGY_WARN_TOKENS": "100", "COGLIB_AGY_REPEAT_DELTA_TOKENS": "25",
+            "COGLIB_AGY_COMPACT_MIN_PREV_TOKENS": "80", "COGLIB_AGY_COMPACT_DROP_RATIO": "0.5",
+        }):
+            for step, tokens in enumerate((70, 30, 100, 124, 125, 100, 50, 100, 49), start=1):
+                with self.subTest(step=step, tokens=tokens):
+                    transcript = self.agy_transcript(self.planner(step, tokens))
+                    expected = []
+                    if step in (3, 5):
+                        expected = [self.agy_text("context_budget", current_tokens=tokens, warn_tokens=100)]
+                    if step == 9:
+                        expected = [SECTION, self.agy_text("compaction_recovery", prev_tokens=100, current_tokens=49)]
+                    self.assertEqual(self.agy_messages(transcriptPath=transcript), expected)
+        with patch.dict(os.environ, {
+            "COGLIB_AGY_WARN_TOKENS": "bad", "COGLIB_AGY_REPEAT_DELTA_TOKENS": "0",
+            "COGLIB_AGY_COMPACT_MIN_PREV_TOKENS": "-1", "COGLIB_AGY_COMPACT_DROP_RATIO": "nan",
+        }):
+            transcript = self.agy_transcript(self.planner(10, 400000))
+            self.assertEqual(self.agy_messages(transcriptPath=transcript), [self.agy_text(
+                "context_budget", current_tokens=400000, warn_tokens=400000,
+            )])
+            self.agy_transcript(self.planner(11, 400001))
+            self.assertEqual(self.agy_messages(transcriptPath=transcript), [])
+            self.agy_transcript(self.planner(12, 200000))
+            self.assertEqual(self.agy_messages(transcriptPath=transcript), [SECTION, self.agy_text(
+                "compaction_recovery", prev_tokens=400001, current_tokens=200000,
+            )])
+
+    def test_agy_guard_fails_open_and_keeps_state_for_retry(self):
+        self.bind_agy()
+        transcript = self.agy_transcript(self.planner(1, 410000))
+        self.assertTrue(self.agy_messages(transcriptPath=transcript))
+        warned = self.agy_record()
+        (self.workspace / "transcript.jsonl").write_text('{"type": "PLANNER_RESPONSE",\n', encoding="utf-8")
+        self.assertEqual(self.agy_hook(transcriptPath=transcript), {})
+        self.assertEqual(self.agy_stop(transcriptPath=transcript), {})
+        self.assertEqual(self.agy_stop(transcriptPath=str(self.workspace / "missing-transcript")), {})
+        with patch.object(adapter, "_write_record", side_effect=OSError("Disk unavailable")):
+            self.agy_transcript(self.planner(1, 410000))
+            self.assertEqual(self.agy_stop(transcriptPath=transcript), {})
+        self.agy_transcript(self.planner(2, 50000))
+        self.get_brief.side_effect = subprocess.TimeoutExpired("coglib-admin", 3)
+        self.assertEqual(self.agy_hook(transcriptPath=transcript), {})
+        self.assertEqual(self.agy_record(), warned)
+        self.get_brief.side_effect = self.brief
+        self.assertEqual(self.agy_messages(transcriptPath=transcript), [SECTION, self.agy_text(
+            "compaction_recovery", prev_tokens=410000, current_tokens=50000,
+        )])
+
     def test_malformed_stdin_exits_with_noop_for_every_hook(self):
         commands = {
             "claude-code": ("post-tool-use", "session-start", "pre-compact"),
             "codex": ("post-tool-use", "session-start"),
-            "agy": ("post-tool-use", "pre-invocation"),
+            "agy": ("post-tool-use", "pre-invocation", "stop"),
         }
         for harness, events in commands.items():
             for event in events:
@@ -301,8 +573,10 @@ class AdapterInstallTests(IsolatedTestCase):
         self.assertEqual(post["matcher"], "bind_library|call_mcp_tool")
         post_handler, = post["hooks"]
         invocation, = registered["PreInvocation"]
+        stop, = registered["Stop"]
         self.assert_handler(post_handler, "agy", "post-tool-use")
         self.assert_handler(invocation, "agy", "pre-invocation")
+        self.assert_handler(stop, "agy", "stop")
 
     def test_claude_replaces_anchor_and_retires_mod_and_v2_0_hooks(self):
         path = self.project / ".claude" / "settings.json"

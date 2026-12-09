@@ -39,6 +39,9 @@ Attention brief, system section, standing section and adapter hooks.
 - `adapter_texts.standing_identity`
 - `adapter_texts.standing_renew`
 - `adapter_texts.standing_section`
+- `adapter_texts.context_budget`
+- `adapter_texts.context_budget_stop`
+- `adapter_texts.compaction_recovery`
 
 Views, notifications and receipts.
 

@@ -1,6 +1,7 @@
 """Project installers and session hooks for coglib harnesses."""
 
 import argparse
+from collections.abc import Iterator
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -39,10 +40,17 @@ _PENDING_LINE = _bind_pattern(RENDER_TEXTS["bind_pending"])
 _BOUND_PREFIX = next(Formatter().parse(RENDER_TEXTS["bind_bound"]))[0]
 _PENDING_PREFIX = next(Formatter().parse(RENDER_TEXTS["bind_pending"]))[0].rstrip()
 _AGY_TTL = 30 * 60
+_AGY_MAINTENANCE_TOOLS = (
+    "view_index", "list_reviews", "create_entry", "update_entry", "delete_entry",
+    "consolidate_entries", "ack_review", "write_diary", "edit_diary", "close_diary",
+    "create_concept", "update_concept", "differentiate_concept", "merge_concept",
+    "move_entry", "readdress_concept", "delete_concept", "relate_concepts",
+    "unrelate_concepts", "set_goal", "set_focus", "rename_library",
+)
 _HOOK_COMMANDS = {
     "claude-code": ("post-tool-use", "session-start", "pre-compact"),
     "codex": ("post-tool-use", "session-start"),
-    "agy": ("post-tool-use", "pre-invocation"),
+    "agy": ("post-tool-use", "pre-invocation", "stop"),
 }
 _PROJECT_FILES = {
     "claude-code": (".claude/settings.json", "CLAUDE.md"),
@@ -168,32 +176,188 @@ def _session_hook(harness: str, command: str, workspace: Path, payload: dict) ->
     return _context("SessionStart", brief["system_section"])
 
 
-def _agy_pre_invocation(workspace: Path, path: Path) -> dict | None:
-    record = _read_json(path)
-    if record is None:
-        return None
-    if time.time() - record["recorded_at"] > _AGY_TTL:
-        path.unlink()
-        return None
-    if record["injected"]:
-        return None
-    args = record["args"]
+def _agy_threshold(name: str, default: int | float) -> int | float:
+    try:
+        value = type(default)(os.getenv(f"COGLIB_AGY_{name}", str(default)))
+    except ValueError:
+        return default
+    return value if 0 < value and (isinstance(value, int) or value < 1) else default
+
+
+def _resolve_transcript(transcript_path: str | Path) -> Path:
+    path = Path(transcript_path)
+    if path.name == "transcript_full.jsonl":
+        compact = path.with_name("transcript.jsonl")
+        if compact.is_file():
+            return compact
+    return path
+
+
+def _planner_responses(transcript_path: str | Path) -> Iterator[dict]:
+    with _resolve_transcript(transcript_path).open(encoding="utf-8", errors="replace") as transcript:
+        for line in transcript:
+            if '"PLANNER_RESPONSE"' in line:
+                record = json.loads(line)
+                if isinstance(record, dict) and record.get("type") == "PLANNER_RESPONSE":
+                    yield record
+
+
+def _latest_planner_tokens(transcript_path: str | Path | None) -> tuple[int, int | None]:
+    if not transcript_path:
+        return 0, None
+    latest: tuple[int, int | None] = (0, None)
+    try:
+        for record in _planner_responses(transcript_path):
+            input_tokens = record.get("input_tokens")
+            cache_read_tokens = record.get("cache_read_tokens")
+            if input_tokens is not None or cache_read_tokens is not None:
+                latest = (int(input_tokens or 0) + int(cache_read_tokens or 0), record.get("step_index"))
+    except (OSError, ValueError, TypeError, OverflowError):
+        return 0, None
+    return latest
+
+
+def _library_activity_mtime(workspace: Path, library_id: str) -> float:
+    libraries = workspace / ".coglib" / "libraries"
+    mtimes = []
+    for suffix in (".db", ".db-wal"):
+        try:
+            mtimes.append((libraries / f"{library_id}{suffix}").stat().st_mtime)
+        except FileNotFoundError:
+            pass
+    return max(mtimes, default=0.0)
+
+
+def _has_coglib_maintenance_since(transcript_path: str | None, since_step: int | None) -> bool:
+    if not transcript_path:
+        return False
+    floor = -1 if since_step is None else since_step
+    for record in _planner_responses(transcript_path):
+        step = record.get("step_index")
+        if step is not None and step > floor:
+            calls = json.dumps(record.get("tool_calls"))
+            if "coglib" in calls and any(tool in calls for tool in _AGY_MAINTENANCE_TOOLS):
+                return True
+    return False
+
+
+def _agy_maintenance_done(guard: dict, transcript_path: str | None, coglib_mtime: float) -> bool:
+    return coglib_mtime > guard.get("warned_mtime", 0.0) or _has_coglib_maintenance_since(
+        transcript_path, guard.get("warned_step"),
+    )
+
+
+def _agy_find_library(workspace: Path, args: dict) -> dict | None:
     library_id, name = args.get("library_id"), args.get("name")
     if not (library_id or name):
         return None
     libraries = list_libraries(workspace)
     if library_id:
-        library = next((row for row in libraries if row["library_id"] == library_id), None)
-    else:
-        library = max(
-            (row for row in libraries if row["library_name"] == name),
-            key=lambda row: (row["created_at"], row["library_id"]), default=None,
+        return next((row for row in libraries if row["library_id"] == library_id), None)
+    return max(
+        (row for row in libraries if row["library_name"] == name),
+        key=lambda row: (row["created_at"], row["library_id"]), default=None,
+    )
+
+
+def _agy_context_guard(
+    workspace: Path, record: dict, transcript_path: str | None, messages: list[str], brief: dict | None,
+) -> None:
+    current_tokens, step_idx = _latest_planner_tokens(transcript_path)
+    if current_tokens <= 0:
+        return
+    library_id = record["bound_library_id"]
+    library_name = record.get("bound_library_name") or library_id
+    guard = dict(record.get("context_guard") or {})
+    coglib_mtime = _library_activity_mtime(workspace, library_id)
+    if guard.get("needs_coglib_update") and _agy_maintenance_done(guard, transcript_path, coglib_mtime):
+        guard["needs_coglib_update"] = False
+
+    prev_tokens = guard.get("last_observed_tokens", 0)
+    compact_min_prev = _agy_threshold("COMPACT_MIN_PREV_TOKENS", 80000)
+    compact_drop_ratio = _agy_threshold("COMPACT_DROP_RATIO", 0.6)
+    if (prev_tokens >= compact_min_prev and current_tokens < prev_tokens * compact_drop_ratio
+            and step_idx != guard.get("last_recovery_step")):
+        if brief is None:
+            brief = get_brief(workspace, library_id)
+            messages.append(brief["system_section"])
+        library_name = record["bound_library_name"] = brief.get("library_name") or library_id
+        messages.append(ADAPTER_TEXTS["compaction_recovery"].format(
+            prev_tokens=prev_tokens, current_tokens=current_tokens, library_name=library_name, library_id=library_id,
+        ))
+        guard.update(last_warned_tokens=0, needs_coglib_update=False, last_recovery_step=step_idx)
+
+    warn_tokens = _agy_threshold("WARN_TOKENS", 400000)
+    repeat_delta = _agy_threshold("REPEAT_DELTA_TOKENS", 25000)
+    last_warned = guard.get("last_warned_tokens", 0)
+    if current_tokens >= warn_tokens and (last_warned < warn_tokens or current_tokens >= last_warned + repeat_delta):
+        messages.append(ADAPTER_TEXTS["context_budget"].format(
+            current_tokens=current_tokens, warn_tokens=warn_tokens, library_name=library_name, library_id=library_id,
+        ))
+        guard.update(
+            last_warned_tokens=current_tokens, warned_step=step_idx, warned_mtime=coglib_mtime, needs_coglib_update=True,
         )
-    if library is None or (library["binding_status"], library["session_liveness"]) != ("bound", "online"):
+    guard.update(last_observed_tokens=current_tokens, last_observed_step=step_idx)
+    record["context_guard"] = guard
+
+
+def _agy_pre_invocation(workspace: Path, path: Path, payload: dict) -> dict | None:
+    record = _read_json(path)
+    if record is None:
         return None
-    section = get_brief(workspace, library["library_id"])["system_section"]
-    _write_record(path, record | {"injected": True})
-    return {"injectSteps": [{"systemMessage": {"systemMessage": section}}]}
+    updated = record.copy()
+    messages = []
+    brief = None
+    if not updated.get("injected") and time.time() - updated["recorded_at"] > _AGY_TTL:
+        if not updated.get("bound_library_id"):
+            path.unlink()
+            return None
+        updated["injected"] = True
+
+    if not updated.get("injected") or not updated.get("bound_library_id"):
+        library = _agy_find_library(workspace, updated.get("args") or {})
+        if library is not None:
+            library_id = library["library_id"]
+            if (not updated.get("injected")
+                    and (library["binding_status"], library["session_liveness"]) == ("bound", "online")):
+                brief = get_brief(workspace, library_id)
+                messages.append(brief["system_section"])
+                updated["injected"] = True
+            if updated.get("injected"):
+                updated.update(bound_library_id=library_id, bound_library_name=library["library_name"] or library_id)
+
+    if updated.get("bound_library_id"):
+        _agy_context_guard(workspace, updated, payload.get("transcriptPath"), messages, brief)
+    if updated != record:
+        _write_record(path, updated)
+    if messages:
+        return {"injectSteps": [{"systemMessage": {"systemMessage": msg}} for msg in messages]}
+    return None
+
+
+def _agy_stop(workspace: Path, path: Path, payload: dict) -> dict | None:
+    if payload.get("terminationReason") != "NO_TOOL_CALL" or payload.get("error") or payload.get("continuationActive"):
+        return None
+    record = _read_json(path)
+    if record is None or not (library_id := record.get("bound_library_id")):
+        return None
+    guard = record.get("context_guard") or {}
+    if not guard.get("needs_coglib_update"):
+        return None
+
+    decision = None
+    coglib_mtime = _library_activity_mtime(workspace, library_id)
+    if not _agy_maintenance_done(guard, payload.get("transcriptPath"), coglib_mtime):
+        decision = {"decision": "continue", "reason": ADAPTER_TEXTS["context_budget_stop"].format(
+            current_tokens=guard.get("last_observed_tokens", guard.get("last_warned_tokens", 0)),
+            warn_tokens=_agy_threshold("WARN_TOKENS", 400000),
+            library_name=record.get("bound_library_name") or library_id,
+            library_id=library_id,
+        )}
+    # A warning can request one continuation, even if maintenance never happens.
+    guard["needs_coglib_update"] = False
+    _write_record(path, record)
+    return decision
 
 
 def _agy_bind_args(tool: dict) -> dict | None:
@@ -222,16 +386,20 @@ def _agy_hook(command: str, workspace: Path, payload: dict) -> dict | None:
         if bind_args is None:
             return None
         path.parent.mkdir(parents=True, exist_ok=True)
-    elif not path.parent.exists():
+    elif not path.exists():
         return None
     # Serialize updates and the one-time injection across hook processes.
     directory = os.open(path.parent, os.O_RDONLY)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX)
         if command == "post-tool-use":
-            _write_record(path, {"args": bind_args, "recorded_at": time.time(), "injected": False})
+            record = _read_json(path) or {}
+            record.update(args=bind_args, recorded_at=time.time(), injected=False)
+            _write_record(path, record)
             return None
-        return _agy_pre_invocation(workspace, path)
+        if command == "stop":
+            return _agy_stop(workspace, path, payload)
+        return _agy_pre_invocation(workspace, path, payload)
     finally:
         os.close(directory)
 
@@ -385,6 +553,7 @@ def _install_agy_plugin(project: Path | None, workspace: Path, *, config_dir: Pa
         "enabled": True,
         "PostToolUse": [{"matcher": "bind_library|call_mcp_tool", "hooks": [handler("post-tool-use")]}],
         "PreInvocation": [handler("pre-invocation")],
+        "Stop": [handler("stop")],
     }}
     mcp = _read_json(target / "mcp_config.json") or {}
     command = str(_BIN / "coglib-mcp")

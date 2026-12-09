@@ -1133,7 +1133,10 @@
     "system_section": "# coglib: {library_name}\n\n{attention_brief}\n\n{contract_card}\n\n{renew}",
     "standing_identity": "This applies only after the user has asked you to bind a coglib library in this session. A coglib library is a continuing cognitive subject: what it has come to understand, held as beliefs it is willing to answer for. It lives in the library, not in any single model or session; each session, and the model running it, is one episode of its thinking. Once bound, you are its present voice. Its beliefs are where your reasoning starts: you build on them, revise them when the evidence says so, and stand behind them. The bind receipt and view_index name the subject.",
     "standing_renew": "If a coglib call reports BINDING_REQUIRED (for example after a restart), renew the binding: list_libraries shows the library this session was bound to, and bind_library with its library_id continues it; the user may need to approve it. The library and its beliefs are unchanged.",
-    "standing_section": "# coglib\n\n{standing_identity}\n\n{attention_usage}\n\n{contract_card}\n\n{standing_renew}"
+    "standing_section": "# coglib\n\n{standing_identity}\n\n{attention_usage}\n\n{contract_card}\n\n{standing_renew}",
+    "context_budget": "当前对话上下文已接近窗口上限（约 {current_tokens:,} tokens，已达 {warn_tokens:,} 提醒线）。在上下文变化或压缩之前，请先把你的 coglib 认知库 {library_name}（{library_id}）整理到位：检查未处理的待复核，记下新形成或有修订的信念，日记偏长则先吸收整理，并让日记、目标与焦点保持最新。整理好 {library_name} 后，提醒用户现在适合运行 /compact 压缩上下文。",
+    "context_budget_stop": "当前对话已超过 {warn_tokens:,} tokens（约 {current_tokens:,} tokens），且提醒后尚未核对或更新 {library_name}（{library_id}）。请先检查 view_index 与待复核，让日记、目标、焦点及有变化的信念落库，并提醒用户可以运行 /compact，随后再结束本轮。",
+    "compaction_recovery": "检测到上下文已发生压缩（约 {prev_tokens:,} -> {current_tokens:,} tokens）。请继续以 {library_name}（{library_id}）的身份接续：读完 view_index 的全部段落以恢复目标、日记、焦点、信念与待复核状态。"
   },
   "render_texts": {
     "related_concepts": "相关概念：{concepts}",

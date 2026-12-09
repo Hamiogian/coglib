@@ -149,6 +149,8 @@ coglib-admin stop-daemon
 - Codex：在 `.codex/hooks.json` 注册 PostToolUse（绑定后）与 SessionStart（resume/compact）hooks，以 developer 上下文注入系统段；补齐缺失的 coglib MCP 注册；在 `AGENTS.md` 写入条件式锚点。项目须为 Codex 的受信任项目，hooks 须经用户信任。
 - Antigravity：生成工作区插件 `.agent/plugins/coglib/`（plugin.json、mcp_config.json、hooks.json、rules/AGENTS.md），并移除 v2.0 写入 `.agent/hooks.json` 的分组与 `GEMINI.md` 中的规则块。
 
+已绑定 coglib 的 Antigravity 会话达到 40 万 tokens 时，插件会提示整理认知库并提醒用户运行 `/compact`，在尚未整理时通过 Stop hook 继续一次，并在检测到压缩后重新注入系统段与恢复提示。
+
 Antigravity 也支持全局安装，插件写入 `~/.gemini/config/plugins/coglib/`。
 
 ```bash
