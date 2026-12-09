@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import errno
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -23,10 +24,16 @@ from tests import (
 
 
 CONCEPT_A = {"concept_ip": "A", "name": "A", "related_concepts": []}
+AGY_SESSION_KEY = "antigravity.google/conversation_id"
+OPENCODE_SESSION_KEY = "ai.opencode/sessionID"
+
 
 class MCPEndToEndTests(DaemonTestCase):
-    def assert_tool(self, frontend, name, args, *, code=None):
-        result = frontend.tool(name, args)
+    def assert_tool(self, frontend, name, args, *, code=None, meta=None):
+        params = {"name": name, "arguments": args}
+        if meta is not None:
+            params["_meta"] = meta
+        result = frontend.call("tools/call", params)
         self.assertEqual(set(result), {"content", "structuredContent", "isError"})
         self.assertIs(result["isError"], code is not None, result)
         text, = result["content"]
@@ -116,6 +123,64 @@ class MCPEndToEndTests(DaemonTestCase):
 
     def test_content_length_json(self):
         self.exercise_stdio(framed=True)
+
+    def test_antigravity_conversations_are_isolated_and_resume_in_a_fresh_frontend(self):
+        frontend = self.mcp()
+        first_meta = {AGY_SESSION_KEY: "4ec663dc-a188-48dd-a7cb-b3defe23750b"}
+        second_meta = {AGY_SESSION_KEY: "a-different-conversation"}
+        requests = [
+            frontend.send("tools/call", {"name": "bind_library", "arguments": {"name": name}, "_meta": meta})
+            for name, meta in (("first", first_meta), ("second", second_meta))
+        ]
+        bindings = {}
+        for _ in requests:
+            envelope = frontend.read_response()
+            result = envelope["result"]
+            self.assertFalse(result["isError"], result)
+            binding = result["structuredContent"]
+            self.assertEqual(binding["status"], "bound")
+            bindings[envelope["id"]] = binding["library_id"]
+        first_id, second_id = (bindings[request] for request in requests)
+        self.assertNotEqual(first_id, second_id)
+        for meta, library_id, other_id in ((first_meta, first_id, second_id), (second_meta, second_id, first_id)):
+            self.assertEqual(self.assert_tool(frontend, "view_index", {}, meta=meta)["library_id"], library_id)
+            error = self.assert_tool(frontend, "bind_library", {"library_id": other_id},
+                                     code="SESSION_ALREADY_BOUND", meta=meta)
+            self.assertEqual(error["details"], {"library_id": library_id})
+        out, err = frontend.process.communicate(timeout=TIMEOUT)
+        self.assertEqual((frontend.process.returncode, out, err), (0, b"", b""))
+
+        fresh = self.mcp()
+        target = {"library_id": first_id}
+        self.assertEqual(self.assert_tool(fresh, "view_index", {}, meta=first_meta)["library_id"], first_id)
+        self.assertEqual(self.assert_tool(fresh, "bind_library", target, meta=first_meta)["status"], "bound")
+        new_meta = {AGY_SESSION_KEY: "a-new-conversation"}
+        pending = self.assert_tool(fresh, "bind_library", target, meta=new_meta)
+        self.assertEqual(pending["status"], "pending_approval")
+        self.assert_tool(fresh, "view_index", {}, code="BINDING_REQUIRED", meta=new_meta)
+
+    def test_opencode_and_hashed_sessions_coexist_with_the_legacy_session(self):
+        frontend = self.mcp()
+        legacy_id = self.assert_tool(frontend, "bind_library", {"name": "anonymous"})["library_id"]
+        registry = Registry(self.workspace)
+        self.assertRegex(registry.get_library(legacy_id)["bound_session_id"], r"^S-[a-f0-9]{16}$")
+
+        unicode_token, long_token = "会话🙂", "x" * 96
+        cases = (
+            (OPENCODE_SESSION_KEY, "ses_123", "opencode:ses_123"),
+            (AGY_SESSION_KEY, unicode_token, "agy:sha256:" + sha256(unicode_token.encode("utf-8")).hexdigest()[:32]),
+            (OPENCODE_SESSION_KEY, long_token, "opencode:sha256:" + sha256(long_token.encode("utf-8")).hexdigest()[:32]),
+        )
+        for key, token, session_id in cases:
+            with self.subTest(session_id=session_id):
+                binding = self.assert_tool(frontend, "bind_library", {"name": session_id}, meta={key: f" {token} "})
+                self.assertEqual(binding["status"], "bound")
+                library_id = binding["library_id"]
+                self.assertEqual(registry.get_library(library_id)["bound_session_id"], session_id)
+                self.assertEqual(self.assert_tool(frontend, "view_index", {}, meta={key: token})["library_id"], library_id)
+
+        self.assertEqual(self.assert_tool(frontend, "view_index", {})["library_id"], legacy_id)
+        self.assert_tool(frontend, "bind_library", {}, code="SESSION_ALREADY_BOUND")
 
     def test_part_bytes_through_stdio_with_fixed_diary_pages(self):
         lines = [str(n) * 1800 for n in range(6)]

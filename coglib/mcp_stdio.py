@@ -1,11 +1,13 @@
-"""MCP JSON-RPC over stdio, with a persistent backend session per frontend."""
+"""MCP JSON-RPC over stdio, with a persistent backend connection per session."""
 
 import argparse
+import hashlib
 import json
 import os
 from queue import SimpleQueue
+import re
 import sys
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 
 from . import contract, errors, render
 from .daemon import DaemonClient, canonical_workspace, ensure_daemon_running
@@ -13,6 +15,22 @@ from .engine import DEFAULT_PART_BYTES, MIN_PART_BYTES
 
 _PROTOCOL_VERSION = "2025-11-25"
 _SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", _PROTOCOL_VERSION)
+_SESSION_META_KEYS = (("antigravity.google/conversation_id", "agy"), ("ai.opencode/sessionID", "opencode"))
+
+
+def _logical_session_id(params: dict) -> str | None:
+    meta = params.get("_meta")
+    if not isinstance(meta, dict):
+        return None
+    for key, prefix in _SESSION_META_KEYS:
+        raw = meta.get(key)
+        if not isinstance(raw, str) or not (token := raw.strip()):
+            continue
+        if re.fullmatch(r"[A-Za-z0-9._:-]{1,95}", token):
+            return f"{prefix}:{token}"
+        digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
+        return f"{prefix}:sha256:{digest}"
+    return None
 
 
 class _BadFrame(ValueError):
@@ -81,22 +99,26 @@ class _Frontend:
         self.workspace = workspace
         self.result_channel = result_channel
         self.part_bytes = part_bytes
-        self.client = None
+        self._clients: dict[str | None, DaemonClient] = {}
+        self._clients_lock = Lock()
         self.input_closed = Event()
 
     def close(self):
-        if self.client is not None:
-            self.client.close()
-            self.client = None
+        with self._clients_lock:
+            for client in self._clients.values():
+                client.close()
+            self._clients.clear()
 
     def disconnect(self):
-        self.input_closed.set()
-        client = self.client
-        if client is not None:
-            client.interrupt()
+        with self._clients_lock:
+            self.input_closed.set()
+            for client in self._clients.values():
+                client.interrupt()
 
     def _call_tool(self, params: dict) -> dict:
         name, args = params.get("name"), params.get("arguments", {})
+        logical_id = _logical_session_id(params)
+        client = None
         try:
             contract.validate_tool_args(name, args)
             if name == "coglib_guide":
@@ -104,15 +126,21 @@ class _Frontend:
             else:
                 if self.input_closed.is_set():
                     raise contract.error(errors.STORAGE_ERROR, reason=contract.STORAGE_ERROR_REASONS["stdin_closed"])
-                if self.client is None:
-                    self.client = DaemonClient(ensure_daemon_running(self.workspace))
-                    if self.input_closed.is_set():
-                        self.client.interrupt()
-                result = self.client.call_tool(name, args, part_bytes=self.part_bytes)
+                with self._clients_lock:
+                    client = self._clients.get(logical_id)
+                if client is None:
+                    client = DaemonClient(ensure_daemon_running(self.workspace))
+                    with self._clients_lock:
+                        self._clients[logical_id] = client
+                        if self.input_closed.is_set():
+                            client.interrupt()
+                result = client.call_tool(name, args, part_bytes=self.part_bytes, session_id=logical_id)
             return _tool_result(name, result, channel=self.result_channel)
         except errors.CoglibError as exc:
-            if self.client is not None and self.client.session_id is None:
-                self.close()
+            if client is not None and client.session_id is None:
+                with self._clients_lock:
+                    client.close()
+                    self._clients.pop(logical_id, None)
             return _tool_result(name, exc.to_payload(), is_error=True, channel=self.result_channel)
 
     def handle(self, message) -> dict | None:

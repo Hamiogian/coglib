@@ -264,17 +264,20 @@ class AdapterInstallTests(IsolatedTestCase):
         self.project = self.temp / "project"
         self.project.mkdir()
 
-    def install(self, harness):
-        result = subprocess.run(
-            [str(hook(harness)), "install", "--project", str(self.project), "--workspace", str(self.workspace)],
+    def run_install(self, harness, *options):
+        return subprocess.run(
+            [str(hook(harness)), "install", *options, "--workspace", str(self.workspace)],
             cwd=self.temp, capture_output=True, text=True, timeout=PROCESS_TIMEOUT,
         )
+
+    def install(self, harness, *options):
+        result = self.run_install(harness, *(options or ("--project", str(self.project))))
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def install_twice(self, harness, *files):
-        self.install(harness)
+    def install_twice(self, harness, *files, options=()):
+        self.install(harness, *options)
         first = tuple(path.read_bytes() for path in files)
-        self.install(harness)
+        self.install(harness, *options)
         self.assertEqual(tuple(path.read_bytes() for path in files), first)
 
     def assert_handler(self, handler, harness, command):
@@ -287,6 +290,19 @@ class AdapterInstallTests(IsolatedTestCase):
         contents = path.read_bytes().decode()
         self.assertTrue(contents.startswith(prefix))
         self.assertEqual(contents.count(expected), 1)
+
+    def assert_agy_plugin(self, plugin):
+        self.assertEqual(json.loads((plugin / "plugin.json").read_bytes()),
+                         {"name": "coglib", "version": CONTRACT["version"], "description": "coglib harness adapter for agy."})
+        self.assertEqual((plugin / "rules" / "AGENTS.md").read_text(encoding="utf-8"), ADAPTER_TEXTS["rules_anchor"] + "\n")
+        registered = json.loads((plugin / "hooks.json").read_bytes())["coglib-adapter"]
+        self.assertTrue(registered["enabled"])
+        post, = registered["PostToolUse"]
+        self.assertEqual(post["matcher"], "bind_library|call_mcp_tool")
+        post_handler, = post["hooks"]
+        invocation, = registered["PreInvocation"]
+        self.assert_handler(post_handler, "agy", "post-tool-use")
+        self.assert_handler(invocation, "agy", "pre-invocation")
 
     def test_claude_replaces_anchor_and_retires_mod_and_v2_0_hooks(self):
         path = self.project / ".claude" / "settings.json"
@@ -377,7 +393,8 @@ class AdapterInstallTests(IsolatedTestCase):
 
         agy = self.project / ".agent" / "plugins" / "coglib" / "mcp_config.json"
         agy.parent.mkdir(parents=True)
-        config = {"mcpServers": {"other": {"command": "custom"}, "coglib": {"command": command, "args": args}}}
+        config = {"mcpServers": {"other": {"command": "custom"},
+                                "coglib": {"command": command, "args": ["--workspace", "/old/workspace"]}}}
         agy.write_text(json.dumps(config))
         self.install_twice("agy", agy)
         config["mcpServers"]["coglib"]["args"] = args + ["--part-bytes", "8192"]
@@ -403,18 +420,8 @@ class AdapterInstallTests(IsolatedTestCase):
 
         self.assertEqual(json.loads(hooks.read_bytes()), {"researcher-guard": guard})
         self.assertEqual(rules.read_text(encoding="utf-8"), "# Existing rules\nPreserve these.\n")
-        self.assertEqual(json.loads((plugin / "plugin.json").read_bytes()),
-                         {"name": "coglib", "version": CONTRACT["version"], "description": "coglib harness adapter for agy."})
         self.assertEqual(json.loads((plugin / "mcp_config.json").read_bytes()), existing_mcp)
-        self.assertEqual((plugin / "rules" / "AGENTS.md").read_text(encoding="utf-8"), ADAPTER_TEXTS["rules_anchor"] + "\n")
-        registered = json.loads((plugin / "hooks.json").read_bytes())["coglib-adapter"]
-        self.assertTrue(registered["enabled"])
-        post, = registered["PostToolUse"]
-        self.assertEqual(post["matcher"], "bind_library|call_mcp_tool")
-        post_handler, = post["hooks"]
-        invocation, = registered["PreInvocation"]
-        self.assert_handler(post_handler, "agy", "post-tool-use")
-        self.assert_handler(invocation, "agy", "pre-invocation")
+        self.assert_agy_plugin(plugin)
 
     def test_agy_plugin_registers_the_mcp_server_when_none_is_configured(self):
         self.install("agy")
@@ -424,6 +431,82 @@ class AdapterInstallTests(IsolatedTestCase):
             "args": ["--workspace", str(self.workspace), "--part-bytes", "8192"],
         }}})
         self.assertFalse((self.project / "GEMINI.md").exists())
+
+    def test_agy_installs_a_global_plugin_and_retires_global_legacy_hooks(self):
+        config_dir = self.temp / "agy-config"
+        config_dir.mkdir()
+        hooks = config_dir / "hooks.json"
+        unrelated = {"researcher-guard": {"enabled": True}}
+        hooks.write_text(json.dumps(unrelated | {"coglib-adapter": {"enabled": True}}), encoding="utf-8")
+        plugin = config_dir / "plugins" / "coglib"
+        files = [plugin / name for name in ("plugin.json", "mcp_config.json", "hooks.json", "rules/AGENTS.md")]
+        options = ("--global", "--config-dir", str(config_dir))
+        self.install_twice("agy", hooks, *files, options=options)
+
+        self.assertEqual(json.loads(hooks.read_bytes()), unrelated)
+        self.assert_agy_plugin(plugin)
+        self.assertEqual(json.loads((plugin / "mcp_config.json").read_bytes()), {"mcpServers": {"coglib": {
+            "command": str(ROOT / "coglib" / "bin" / "coglib-mcp"),
+            "args": ["--workspace", str(self.workspace), "--part-bytes", "8192"],
+        }}})
+        self.assertFalse(list(self.temp.rglob("GEMINI.md")))
+        self.assertFalse(list(self.temp.rglob(".agent")))
+
+        project_hooks = self.temp / ".agent" / "hooks.json"
+        project_hooks.parent.mkdir()
+        legacy_hooks = b'{"coglib-adapter": {"enabled": true}}'
+        project_hooks.write_bytes(legacy_hooks)
+        rules = self.temp / "GEMINI.md"
+        legacy_rules = f"<!-- coglib:begin -->\n{ADAPTER_TEXTS['rules_anchor']}\n<!-- coglib:end -->\n".encode()
+        rules.write_bytes(legacy_rules)
+        self.install("agy", *options)
+        self.assertEqual(project_hooks.read_bytes(), legacy_hooks)
+        self.assertEqual(rules.read_bytes(), legacy_rules)
+
+    def test_agy_reinstall_updates_workspace_and_preserves_mcp_customizations(self):
+        config_dir = self.temp / "agy-config"
+        original_workspace = self.workspace
+        for plugin, options in (
+            (self.project / ".agent" / "plugins" / "coglib", ("--project", str(self.project))),
+            (config_dir / "plugins" / "coglib", ("--global", "--config-dir", str(config_dir))),
+        ):
+            with self.subTest(options=options):
+                self.workspace = original_workspace
+                self.install("agy", *options)
+                mcp = plugin / "mcp_config.json"
+                config = json.loads(mcp.read_bytes())
+                servers = config["mcpServers"]
+                servers["other"] = {"command": "other"}
+                server = servers["coglib"]
+                server["args"] = ["--part-bytes", "16384", "--workspace", str(self.workspace), "--extra"]
+                server["env"] = {"EXAMPLE": "value"}
+                mcp.write_text(json.dumps(config), encoding="utf-8")
+
+                self.workspace = self.temp / "a second workspace's files"
+                self.install("agy", *options)
+                server["args"][3] = str(self.workspace)
+                self.assertEqual(json.loads(mcp.read_bytes()), config)
+                self.assert_agy_plugin(plugin)
+
+                server["command"] = "/custom/coglib-mcp"
+                mcp.write_text(json.dumps(config), encoding="utf-8")
+                self.workspace = self.temp / "a third workspace's files"
+                self.install("agy", *options)
+                self.assertEqual(json.loads(mcp.read_bytes()), config)
+                self.assert_agy_plugin(plugin)
+        self.assertFalse((config_dir / "hooks.json").exists())
+
+    def test_agy_install_rejects_invalid_scope_options(self):
+        project = ("--project", str(self.project))
+        for options, message in (
+            (project + ("--global",), "argument --global: not allowed with argument --project"),
+            ((), "one of the arguments --project --global is required"),
+            (project + ("--config-dir", str(self.temp / "agy-config")), "--config-dir requires --global"),
+        ):
+            with self.subTest(options=options):
+                result = self.run_install("agy", *options)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stderr)
 
 
 class AdapterDaemonTests(DaemonTestCase):

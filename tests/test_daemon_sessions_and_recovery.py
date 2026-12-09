@@ -346,6 +346,46 @@ class JournalingTests(IsolatedTestCase):
 
 
 class SessionTests(DaemonTestCase):
+    def test_logical_session_resumes_after_disconnect_and_daemon_restart(self):
+        session_id = "agy:4ec663dc-a188-48dd-a7cb-b3defe23750b"
+        owner = self.client(session=False)
+        binding = owner.call_tool("bind_library", {"name": "logical owner"}, session_id=session_id)
+        self.assertEqual(binding["status"], "bound")
+        self.assertEqual(owner.session_id, session_id)
+        target = {"library_id": binding["library_id"]}
+        self.seed(owner)
+        original_index = owner.call_tool("view_index", {})
+        owner.close()
+
+        with self.client(session=False) as reconnected:
+            self.assertEqual(reconnected.hello(session_id), session_id)
+            self.assertEqual(reconnected.call_tool("view_index", {}), original_index)
+            self.assertEqual(reconnected.call_tool("bind_library", target), binding)
+
+        self.stop_workspace()
+        reconnected = self.client(session=False)
+        self.assertEqual(reconnected.call_tool("view_index", {}, session_id=session_id), original_index)
+        self.assertEqual(reconnected.call_tool("bind_library", target), binding)
+        self.assertEqual(self.rpc("admin_requests"), {"requests": []})
+
+        successor = self.client(session=False)
+        pending = successor.call_tool("bind_library", target, session_id="agy:a-different-conversation")
+        self.assertEqual(pending["status"], "pending_approval")
+        self.assert_error("BINDING_REQUIRED", successor.call_tool, "view_index", {})
+        self.assertEqual(self.rpc("admin_approve_request", request_id=pending["request_id"]), binding)
+        self.assertEqual(successor.call_tool("view_index", {}), original_index)
+        self.assertEqual(self.assert_error("SESSION_REBOUND", reconnected.call_tool, "view_index", {}), target)
+
+    def test_hello_rejects_invalid_logical_ids_and_unknown_params(self):
+        for session_id in ("S-1234", "", "   ", "agy:", "missing-prefix", "agy:id\n", "agy:" + "a" * 96, 123):
+            with self.subTest(session_id=session_id), self.client(session=False) as client:
+                details = self.assert_error("INVALID_ARGUMENT", client.hello, session_id)
+                self.assertEqual(details, {"field": "session_id", "reason": "invalid logical session_id"})
+                self.assertIsNone(client.session_id)
+        with self.client(session=False) as client:
+            self.assert_error("INVALID_ARGUMENT", client.request, "hello", session_id="agy:valid", unknown=True)
+        self.assertRegex(self.client().session_id, r"^S-[a-f0-9]{16}$")
+
     def test_duplicate_subject_names_are_sorted_advisories_for_creation_and_rename(self):
         shared = "共享主体"
         warning = CONTRACT["duplicate_name_warning"]
@@ -555,6 +595,34 @@ class SessionTests(DaemonTestCase):
         self.assertEqual(engine.admin_inspect(), before)
         self.assertEqual(engine.admin_log(), audit)
         self.assertEqual(engine.admin_entry("A-1")["belief"], "committed")
+
+
+class LogicalSessionLivenessTests(IsolatedTestCase):
+    def test_rolling_reconnect_preserves_liveness_and_pending_request(self):
+        registry = Registry(self.workspace)
+        library_id = registry.create_library("S-offline")["library_id"]
+        service = daemon.WorkspaceDaemon(registry, self.temp / "unused.sock", Event())
+        session_id = "opencode:ses_123"
+        first, first_peer = socket.socketpair()
+        second, second_peer = socket.socketpair()
+        with first, first_peer, second, second_peer:
+            self.assertEqual(service.open_session(first, session_id), session_id)
+            target = {"library_id": library_id}
+            pending = service.tool(session_id, "bind_library", target)
+            self.assertEqual(pending["status"], "pending_approval")
+            request_id = pending["request_id"]
+
+            self.assertEqual(service.open_session(second, session_id), session_id)
+            first_peer.close()
+            self.assertEqual(service._online(), {session_id})
+            service.close_session(session_id, first)
+            self.assertEqual(service._online(), {session_id})
+            self.assertEqual(registry.get_request(request_id)["status"], "pending")
+            self.assertEqual(service.tool(session_id, "bind_library", target), pending)
+
+            service.close_session(session_id, second)
+            self.assertEqual(service.online_sessions, set())
+            self.assertEqual(registry.get_request(request_id)["status"], "expired")
 
 
 class HandoffSerializationTests(IsolatedTestCase):

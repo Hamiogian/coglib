@@ -92,6 +92,8 @@ uv tool install --editable .
 
 首次由 MCP 客户端调用时，`coglib-mcp` 会自动在后台拉起常驻守护进程，无需手动启停。
 
+Antigravity 发送 `params._meta["antigravity.google/conversation_id"]` 或 OpenCode 发送 `params._meta["ai.opencode/sessionID"]` 时，同一会话在进程或系统重启后自动续用已绑定的库，共享同一 stdio MCP 进程的并发会话各自独立。
+
 `--part-bytes N` 指定 `view_index` 每部分的目标字节数（默认 8192，最小 2048）。`read_diary` 每页仍按 8192 字节划分。Codex 和 agy 的适配层分别以 36000 和 8192 注册；已有的自定义注册可在启动参数中设置对应数值。Claude Code 使用用户级 MCP 注册，项目安装器保留该注册，新建用户级注册的命令如下：
 
 ```bash
@@ -146,6 +148,12 @@ coglib-admin stop-daemon
 - Claude Code：从 v2.2 起，install 将 coglib 常驻段写入项目的 `CLAUDE.md`，不再部署 mod，并移除旧的 `.claude/skills/coglib/` 和 v2.0 的 coglib settings hooks。MCP 服务仍使用用户级注册。
 - Codex：在 `.codex/hooks.json` 注册 PostToolUse（绑定后）与 SessionStart（resume/compact）hooks，以 developer 上下文注入系统段；补齐缺失的 coglib MCP 注册；在 `AGENTS.md` 写入条件式锚点。项目须为 Codex 的受信任项目，hooks 须经用户信任。
 - Antigravity：生成工作区插件 `.agent/plugins/coglib/`（plugin.json、mcp_config.json、hooks.json、rules/AGENTS.md），并移除 v2.0 写入 `.agent/hooks.json` 的分组与 `GEMINI.md` 中的规则块。
+
+Antigravity 也支持全局安装，插件写入 `~/.gemini/config/plugins/coglib/`。
+
+```bash
+./adapters/agy/coglib-hook install --global --workspace /path/to/workspace
+```
 
 ## 运行验收测试
 

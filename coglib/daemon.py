@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 from queue import SimpleQueue
+import re
 import select
 import signal
 import socket
@@ -30,6 +31,13 @@ from .registry import Registry
 _LOG = logging.getLogger(__name__)
 _ADMIN_READS = {"admin_inspect", "admin_entry", "admin_search"}
 _ADMIN_WRITES = {"admin_write", "admin_force_unbind", "admin_restore", "admin_delete_library"}
+
+
+def _validate_logical_session_id(session_id) -> None:
+    if not isinstance(session_id, str) or not re.fullmatch(
+        r"[a-z][a-z0-9_-]{0,31}:[A-Za-z0-9._:-]{1,95}", session_id,
+    ):
+        raise contract.error(errors.INVALID_ARGUMENT, field="session_id", reason="invalid logical session_id")
 
 
 def canonical_workspace(path) -> Path:
@@ -179,13 +187,16 @@ class DaemonClient:
             reason = contract.STORAGE_ERROR_REASONS["connection"].format(socket_path=self.socket_path, error=exc)
             raise contract.error(errors.STORAGE_ERROR, reason=reason) from exc
 
-    def hello(self) -> str:
+    def hello(self, session_id: str | None = None) -> str:
         if self.session_id is None:
-            self.session_id = self.request("hello")["session_id"]
+            params = {"session_id": session_id} if session_id is not None else {}
+            self.session_id = self.request("hello", **params)["session_id"]
         return self.session_id
 
-    def call_tool(self, name: str, arguments: dict, *, part_bytes: int = DEFAULT_PART_BYTES) -> dict:
-        self.hello()
+    def call_tool(
+        self, name: str, arguments: dict, *, part_bytes: int = DEFAULT_PART_BYTES, session_id: str | None = None
+    ) -> dict:
+        self.hello(session_id=session_id)
         options = {"part_bytes": part_bytes} if name == "view_index" and part_bytes != DEFAULT_PART_BYTES else {}
         return self.request("tool_call", name=name, arguments=arguments, **options)
 
@@ -376,7 +387,7 @@ class WorkspaceDaemon:
         self.online_sessions: set[str] = set()
         self.session_last_bound_library: dict[str, str] = {}
         self._session_seen_entries: dict[tuple[str, str], set[str]] = {}
-        self._session_sockets: dict[str, socket.socket] = {}
+        self._session_sockets: dict[str, set[socket.socket]] = {}
         self._binding_lock = Lock()
         self._gates = WeakValueDictionary()
         self._gates_lock = Lock()
@@ -388,15 +399,25 @@ class WorkspaceDaemon:
             "pid": os.getpid(), "started_at": self.started_at, "version": contract.SERVER_VERSION,
         }
 
-    def open_session(self, connection: socket.socket) -> str:
-        session_id = f"S-{uuid4().hex[:16]}"
+    def open_session(self, connection: socket.socket, session_id: str | None = None) -> str:
+        if session_id is None:
+            session_id = f"S-{uuid4().hex[:16]}"
+        else:
+            _validate_logical_session_id(session_id)
         with self._binding_lock:
+            if (binding := self.registry.get_binding(session_id)) is not None:
+                self.session_last_bound_library[session_id] = binding["library_id"]
             self.online_sessions.add(session_id)
-            self._session_sockets[session_id] = connection
+            self._session_sockets.setdefault(session_id, set()).add(connection)
         return session_id
 
-    def close_session(self, session_id: str) -> None:
+    def close_session(self, session_id: str, connection: socket.socket | None = None) -> None:
         with self._binding_lock:
+            if connection is not None:
+                sockets = self._session_sockets.get(session_id, set())
+                sockets.discard(connection)
+                if sockets:
+                    return
             self.online_sessions.discard(session_id)
             self._session_sockets.pop(session_id, None)
             self.session_last_bound_library.pop(session_id, None)
@@ -408,9 +429,15 @@ class WorkspaceDaemon:
         if session_id not in self.online_sessions:
             return False
         # EOF can reach the kernel while the reader is waiting for the binding lock.
-        poller = select.poll()
-        poller.register(self._session_sockets[session_id], select.POLLRDHUP)
-        return not poller.poll(0)
+        for connection in self._session_sockets.get(session_id, ()):
+            try:
+                poller = select.poll()
+                poller.register(connection, select.POLLRDHUP)
+                if not poller.poll(0):
+                    return True
+            except (OSError, ValueError):
+                continue
+        return False
 
     def _gate(self, library_id: str):
         with self._gates_lock:
@@ -633,10 +660,19 @@ class _ConnectionHandler(socketserver.StreamRequestHandler):
             response = {"error": contract.error(errors.STORAGE_ERROR).to_payload()}
         self.wfile.write(store.json_text(response).encode("ascii") + b"\n")
 
-    def _session(self):
+    def _session(self, params: dict):
         daemon = self.server.daemon
-        daemon._check_running()
-        session_id = daemon.open_session(self.request)
+        try:
+            if set(params) - {"session_id"}:
+                raise contract.error(errors.INVALID_ARGUMENT, field="params")
+            logical_id = params.get("session_id")
+            if logical_id is not None:
+                _validate_logical_session_id(logical_id)
+            daemon._check_running()
+            session_id = daemon.open_session(self.request, session_id=logical_id)
+        except errors.CoglibError as exc:
+            self.wfile.write(store.json_text({"error": exc.to_payload()}).encode("ascii") + b"\n")
+            return
         jobs = SimpleQueue()
         disconnected = Event()
 
@@ -666,7 +702,7 @@ class _ConnectionHandler(socketserver.StreamRequestHandler):
             disconnected.set()
             jobs.put(None)
             try:
-                daemon.close_session(session_id)
+                daemon.close_session(session_id, self.request)
             finally:
                 if worker.ident is not None:
                     worker.join()
@@ -680,8 +716,7 @@ class _ConnectionHandler(socketserver.StreamRequestHandler):
                 not self.server.admin_only and isinstance(message, dict) and message.get("method") == "hello"
                 and isinstance(message.get("params", {}), dict)
             ):
-                if not self.server.daemon.stopping.is_set():
-                    self._session()
+                self._session(message.get("params", {}))
                 return
 
             def dispatch(method, params):

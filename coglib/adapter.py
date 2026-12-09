@@ -367,8 +367,14 @@ def _install_claude(project: Path) -> None:
         _remove_tree(mod)
 
 
-def _install_agy_plugin(project: Path, workspace: Path) -> None:
-    target = project / _PLUGIN_DIRS["agy"]
+def _install_agy_plugin(project: Path | None, workspace: Path, *, config_dir: Path | None = None) -> None:
+    if project is None:
+        config_dir = (config_dir or Path("~/.gemini/config")).expanduser().absolute()
+        target = config_dir / "plugins" / "coglib"
+        legacy_hooks = config_dir / "hooks.json"
+    else:
+        target = project / _PLUGIN_DIRS["agy"]
+        legacy_hooks = project / _PROJECT_FILES["agy"][0]
     hook = shlex.quote(str(_ADAPTERS / "agy" / "coglib-hook"))
     quoted_workspace = shlex.quote(str(workspace))
 
@@ -381,23 +387,30 @@ def _install_agy_plugin(project: Path, workspace: Path) -> None:
         "PreInvocation": [handler("pre-invocation")],
     }}
     mcp = _read_json(target / "mcp_config.json") or {}
+    command = str(_BIN / "coglib-mcp")
     server = mcp.setdefault("mcpServers", {}).setdefault("coglib", {
-        "command": str(_BIN / "coglib-mcp"), "args": ["--workspace", str(workspace)],
+        "command": command, "args": ["--workspace", str(workspace), "--part-bytes", "8192"],
     })
-    if _legacy_mcp_registration(server):
-        server["args"].extend(["--part-bytes", "8192"])
+    if isinstance(server, dict) and server.get("command") == command:
+        args = server.get("args")
+        if isinstance(args, list) and "--workspace" in args:
+            index = args.index("--workspace") + 1
+            if index < len(args):
+                if _legacy_mcp_registration(server):
+                    args.extend(["--part-bytes", "8192"])
+                args[index] = str(workspace)
     with _replace_tree(_ADAPTERS / "agy", target, lambda relative: True) as staging:
         manifest = {"name": "coglib", "version": SERVER_VERSION, "description": "coglib harness adapter for agy."}
         _write_text(staging / "plugin.json", json.dumps(manifest, indent=2) + "\n")
         _write_text(staging / "mcp_config.json", json.dumps(mcp, ensure_ascii=False, indent=2) + "\n")
         _write_text(staging / "hooks.json", json.dumps(hooks, ensure_ascii=False, indent=2) + "\n")
         _write_text(staging / "rules" / "AGENTS.md", ADAPTER_TEXTS["rules_anchor"] + "\n")
-    # Retire the v2.0 workspace-level wiring that the plugin now carries.
-    workspace_hooks = project / _PROJECT_FILES["agy"][0]
-    config = _read_json(workspace_hooks)
-    if isinstance(config, dict) and config.pop(_AGY_GROUP, None) is not None:
-        workspace_hooks.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    _remove_rules(project / _PROJECT_FILES["agy"][1])
+    config = _read_json(legacy_hooks)
+    if isinstance(config, dict) and _AGY_GROUP in config:
+        config.pop(_AGY_GROUP)
+        _write_text(legacy_hooks, json.dumps(config, ensure_ascii=False, indent=2) + "\n")
+    if project is not None:
+        _remove_rules(project / _PROJECT_FILES["agy"][1])
 
 
 def _legacy_mcp_registration(server: dict) -> bool:
@@ -451,10 +464,21 @@ def main(harness: str, argv: list[str]) -> int:
     for command in (*_HOOK_COMMANDS[harness], "install"):
         subparser = commands.add_parser(command)
         subparser.add_argument("--workspace", type=Path, required=True)
-        if command == "install":
+        if command == "install" and harness == "agy":
+            scope = subparser.add_mutually_exclusive_group(required=True)
+            scope.add_argument("--project", type=Path)
+            scope.add_argument("--global", action="store_true", dest="global_install")
+            subparser.add_argument("--config-dir", type=Path, default=None)
+        elif command == "install":
             subparser.add_argument("--project", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.command == "install":
+        if harness == "agy":
+            if args.global_install:
+                _install_agy_plugin(None, args.workspace.expanduser().absolute(), config_dir=args.config_dir)
+                return 0
+            if args.config_dir is not None:
+                parser.error("--config-dir requires --global")
         _install(harness, args.project.expanduser().absolute(), args.workspace.expanduser().absolute())
         return 0
     noop = "{}" if harness == "agy" else ""
