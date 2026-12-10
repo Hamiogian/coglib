@@ -5,10 +5,27 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "coglib"
 version = "2.3.0"
-description = "Cognitive Library (coglib) — persistent MCP epistemic belief ledger for continuous LLM subagents"
+description = "Cognitive Library (coglib) — persistent MCP epistemic belief library for continuing AI agents"
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.12"
 dependencies = []
+keywords = ["mcp", "ai-agents", "cognitive-memory", "belief-graph", "epistemology", "llm"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://github.com/Hamiogian/coglib"
+Repository = "https://github.com/Hamiogian/coglib"
+Issues = "https://github.com/Hamiogian/coglib/issues"
 
 [project.scripts]
 coglib-mcp = "coglib.mcp_stdio:main"

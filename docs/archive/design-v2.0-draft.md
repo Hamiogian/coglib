@@ -296,7 +296,7 @@ Call coglib_guide for the full rules.
 
 安装器合并项目 hooks 并保留其他配置（可重复执行，结果逐字节一致）。项目规则块、恢复说明和压缩提示统一来自契约的 `adapter_texts`，均为英文，且只在用户要求绑定认知库后生效。hook 出错时一律输出该 Harness 的空操作并以 0 退出，不影响宿主；适配器从不读取任何对话记录（忽略 `transcript_path` / `transcriptPath`）。
 
-安装命令写入的是适配脚本的绝对路径，因此应在部署后的仓库位置（`/home/vodroot/memory-study/coglib/adapters/...`）执行，而不是在临时 worktree 中执行。
+安装命令写入的是适配脚本的绝对路径，因此应在部署后的仓库位置（`/path/to/coglib/adapters/...`）执行，而不是在临时 worktree 中执行。
 
 ### 1. 渠道分工（三维注意力）
 
